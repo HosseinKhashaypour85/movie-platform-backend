@@ -23,6 +23,7 @@ import (
 	"movie-platform/modules/notifications"
 	"movie-platform/modules/users"
 	"movie-platform/modules/watch_history"
+	"movie-platform/modules/telegram_archive"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -65,6 +66,7 @@ func main() {
 			&catalog.Series{},
 			&catalog.Season{},
 			&catalog.Episode{},
+			&telegram_archive.Submission{},
 			&engagement.Favorite{},
 			&engagement.Rating{},
 			&admin.AuditLog{},
@@ -95,6 +97,15 @@ func main() {
 		os.Exit(1)
 	}
 	notificationHandler := notifications.NewHandler(db)
+
+	var telegramBot *telegram_archive.Bot
+	if cfg.TelegramArchiveBotToken != "" {
+		telegramBot, err = telegram_archive.New(db, telegram_archive.ConfigFromEnv(cfg.TelegramArchiveBotToken, cfg.TelegramArchiveAdminIDs, cfg.TelegramArchiveAPIBaseURL, cfg.TelegramArchivePollTimeout), logger)
+		if err != nil {
+			logger.Error("telegram archive bot configuration failed", "error", err)
+			os.Exit(1)
+		}
+	}
 
 	router := chi.NewRouter()
 	router.Use(
@@ -171,6 +182,11 @@ func main() {
 	}()
 
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	if telegramBot != nil {
+		botCtx, botCancel := context.WithCancel(context.Background())
+		defer botCancel()
+		go telegramBot.Run(botCtx)
+	}
 	defer cancel()
 	<-stop.Done()
 
