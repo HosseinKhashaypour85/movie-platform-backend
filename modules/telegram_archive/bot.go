@@ -115,8 +115,9 @@ func (b *Bot) handleMessage(ctx context.Context, m *telegramMessage) error {
 		return b.sendMessage(ctx,m.Chat.ID,"این ربات فقط برای ادمین‌های مجاز آرشیو است.")
 	}
 	body:=strings.TrimSpace(m.Caption);if body==""{body=strings.TrimSpace(m.Text)}
+	if body=="/start" { return b.sendMessage(ctx,m.Chat.ID,"پیام فیلم یا سریال را از کانال/گروه فوروارد کن.\nبرای تعیین نوع، ابتدای کپشن بنویس «فیلم:» یا «سریال:».\nثبت‌ها به‌صورت پیش‌نویس در صف آرشیو قرار می‌گیرند.") }
 	if body=="" { return b.sendMessage(ctx,m.Chat.ID,"پیام باید عنوان فیلم/سریال یا توضیح همراه رسانه داشته باشد.") }
-	if len(m.ForwardOrigin)==0 && m.ForwardFrom==nil && m.ForwardFromChat==nil {
+	if (len(m.ForwardOrigin)==0 || string(m.ForwardOrigin)=="null") && m.ForwardFrom==nil && m.ForwardFromChat==nil {
 		return b.sendMessage(ctx,m.Chat.ID,"لطفاً پیام فیلم یا سریال را به ربات فوروارد کن.")
 	}
 	title,kind:=parseTitleAndKind(body)
@@ -143,6 +144,7 @@ func parseTitleAndKind(text string)(string,string){
 	text=strings.TrimSpace(text)
 	for _,prefix:=range []string{"فیلم:","فیلم ","سریال:","سریال ","Movie:","Series:","movie:","series:"}{if strings.HasPrefix(text,prefix){text=strings.TrimSpace(strings.TrimPrefix(text,prefix));break}}
 	if i:=strings.IndexAny(text,"\n");i>=0{text=text[:i]}
+	if loc:=episodePattern.FindStringIndex(text);loc!=nil && loc[0]>0 { text=strings.TrimSpace(text[:loc[0]]) }
 	if loc:=yearPattern.FindStringIndex(text);loc!=nil && loc[0]>0 { text=strings.TrimSpace(text[:loc[0]]) }
 	text=strings.Trim(text," -–|:؛,")
 	return truncate(text,240),kind
