@@ -1,0 +1,240 @@
+package sms
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"math/big"
+	"strconv"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type OTPConfig struct {
+	PatternCode    string
+	HashSecret     string
+	Length         int
+	TTL             time.Duration
+	ResendCooldown time.Duration
+	MaxAttempts    int
+	MaxSendsPerHour int
+}
+
+type OTPService struct {
+	sms        *SMSService
+	repository *Repository
+	config     OTPConfig
+}
+
+func NewOTPService(
+	smsService *SMSService,
+	repository *Repository,
+	cfg OTPConfig,
+) (*OTPService, error) {
+
+	if len(cfg.HashSecret) < 32 {
+		return nil, fmt.Errorf("OTP hash secret must be at least 32 characters")
+	}
+
+	if cfg.PatternCode == "" {
+		return nil, fmt.Errorf("OTP pattern code is required")
+	}
+
+	if cfg.Length < 4 || cfg.Length > 8 {
+		cfg.Length = 6
+	}
+
+	if cfg.TTL <= 0 {
+		cfg.TTL = 2 * time.Minute
+	}
+
+	if cfg.ResendCooldown <= 0 {
+		cfg.ResendCooldown = time.Minute
+	}
+
+	if cfg.MaxAttempts <= 0 {
+		cfg.MaxAttempts = 5
+	}
+
+	if cfg.MaxSendsPerHour <= 0 {
+		cfg.MaxSendsPerHour = 5
+	}
+
+	return &OTPService{
+		sms:        smsService,
+		repository: repository,
+		config:     cfg,
+	}, nil
+}
+
+func generateOTP(length int) (string, error) {
+	max := 1
+	for i := 0; i < length; i++ {
+		max *= 10
+	}
+
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("%0*d", length, n.Int64()), nil
+}
+
+func (s *OTPService) hashCode(phone, purpose, code string) string {
+	mac := hmac.New(sha256.New, []byte(s.config.HashSecret))
+	mac.Write([]byte(phone + ":" + purpose + ":" + code))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *OTPService) Send(
+	ctx context.Context,
+	phone string,
+	purpose string,
+) error {
+
+	phone, err := normalizePhone(phone)
+	if err != nil {
+		return err
+	}
+
+	if !validPurpose(purpose) {
+		return ErrInvalidOTP
+	}
+
+	now := time.Now()
+
+	latest, err := s.repository.GetLatestOTP(phone, purpose)
+	if err == nil && now.Sub(latest.CreatedAt) < s.config.ResendCooldown {
+		return ErrCooldown
+	}
+
+	count, err := s.repository.CountRecentOTPs(
+		phone,
+		now.Add(-time.Hour),
+	)
+	if err != nil {
+		return err
+	}
+
+	if count >= int64(s.config.MaxSendsPerHour) {
+		return ErrRateLimit
+	}
+
+	code, err := generateOTP(s.config.Length)
+	if err != nil {
+		return err
+	}
+
+	otp := &OTP{
+		Phone:     phone,
+		Purpose:   purpose,
+		CodeHash:  s.hashCode(phone, purpose, code),
+		ExpiresAt: now.Add(s.config.TTL),
+	}
+
+	if err := s.repository.CreateOTP(otp); err != nil {
+		return err
+	}
+
+	err = s.sms.SendPattern(
+		ctx,
+		phone,
+		s.config.PatternCode,
+		map[string]string{
+			"code": code,
+		},
+		"otp",
+	)
+
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func validPurpose(purpose string) bool {
+	switch purpose {
+	case "login", "register", "verify_phone", "reset_password":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *OTPService) Verify(
+	phone string,
+	purpose string,
+	code string,
+) error {
+
+	phone, err := normalizePhone(phone)
+	if err != nil {
+		return err
+	}
+
+	if !validPurpose(purpose) || len(code) != s.config.Length {
+		return ErrInvalidOTP
+	}
+
+	for _, ch := range code {
+		if ch < '0' || ch > '9' {
+			return ErrInvalidOTP
+		}
+	}
+
+	return s.repository.db.Transaction(func(tx *gorm.DB) error {
+		var otp OTP
+
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(`
+				phone = ?
+				AND purpose = ?
+				AND consumed_at IS NULL
+			`, phone, purpose).
+			Order("created_at DESC").
+			First(&otp).Error
+
+		if err != nil {
+			if err == gorm.ErrRecordNotFound {
+				return ErrOTPNotFound
+			}
+			return err
+		}
+
+		now := time.Now()
+
+		if now.After(otp.ExpiresAt) {
+			return ErrExpiredOTP
+		}
+
+		if otp.Attempts >= s.config.MaxAttempts {
+			return ErrTooManyAttempts
+		}
+
+		otp.Attempts++
+
+		expected := s.hashCode(phone, purpose, code)
+
+		if !hmac.Equal([]byte(expected), []byte(otp.CodeHash)) {
+			if err := tx.Save(&otp).Error; err != nil {
+				return err
+			}
+			return ErrInvalidOTP
+		}
+
+		otp.VerifiedAt = &now
+		otp.ConsumedAt = &now
+
+		return tx.Save(&otp).Error
+	})
+}
+
+// Keeps strconv imported for optional numeric conversion in extensions.
+var _ = strconv.Itoa

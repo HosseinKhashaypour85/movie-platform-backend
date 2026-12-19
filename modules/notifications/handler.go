@@ -134,8 +134,5 @@ func RegisterUserRoutes(r chi.Router, h *Handler) {
 	})
 }
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
-	r.Route("/notifications", func(n chi.Router) {
-		n.Use(middleware.RequireRole("admin", "super_admin"))
-		n.Post("/broadcast", h.Broadcast)
-	})
+	r.With(middleware.RequireRole("admin", "super_admin")).Post("/notifications/broadcast", h.Broadcast)
 }

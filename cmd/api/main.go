@@ -23,6 +23,7 @@ import (
 	"movie-platform/modules/notifications"
 	"movie-platform/modules/users"
 	"movie-platform/modules/watch_history"
+	"movie-platform/modules/watchparty"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -68,6 +69,9 @@ func main() {
 			&engagement.Favorite{},
 			&engagement.Rating{},
 			&admin.AuditLog{},
+			&watchparty.WatchRoom{},
+			&watchparty.WatchRoomMember{},
+			&watchparty.WatchRoomState{},
 		); err != nil {
 			logger.Error("migration failed", "error", err)
 			os.Exit(1)
@@ -95,6 +99,13 @@ func main() {
 		os.Exit(1)
 	}
 	notificationHandler := notifications.NewHandler(db)
+
+	wpConfig := watchparty.LoadConfig()
+	wpBroadcaster := watchparty.NewInMemoryBroadcaster()
+	wpRepo := watchparty.NewRepository(db, wpConfig)
+	wpService := watchparty.NewService(wpRepo, wpConfig, db, wpBroadcaster, catalog.NewRepository(db), playbackHandler, logger)
+	wpHandler := watchparty.NewHandler(wpService, logger)
+	wpHub := watchparty.NewWSHub(wpService, logger, wpConfig, wpBroadcaster, cfg.AllowedOrigins)
 
 	router := chi.NewRouter()
 	router.Use(
@@ -150,7 +161,13 @@ func main() {
 			watch_history.RegisterRoutes(p, historyHandler)
 			notifications.RegisterUserRoutes(p, notificationHandler)
 			engagement.RegisterProtectedRoutes(p, engagementHandler)
+			watchparty.RegisterRoutes(p, wpHandler)
 		})
+	})
+
+	router.Route("/api/v1", func(r chi.Router) {
+		r.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
+		watchparty.RegisterWebSocketRoute(r, wpHub)
 	})
 
 	server := &http.Server{
