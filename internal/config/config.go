@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"movie-platform/modules/telegram_archive"
 
 	"github.com/joho/godotenv"
 )
@@ -25,6 +26,10 @@ type Config struct {
 	JWTSecret         []byte
 	JWTIssuer         string
 	JWTTTL            time.Duration
+	TelegramArchiveBotToken string
+	TelegramArchiveAdminIDs string
+	TelegramArchiveAPIBaseURL string
+	TelegramArchivePollTimeout time.Duration
 }
 
 func Load() (Config, error) {
@@ -40,6 +45,10 @@ func Load() (Config, error) {
 		DBConnMaxLifetime: durationValue("DB_CONN_MAX_LIFETIME", 30*time.Minute),
 		JWTSecret:         []byte(os.Getenv("JWT_SECRET")), JWTIssuer: value("JWT_ISSUER", "movie-platform"),
 		JWTTTL: durationValue("JWT_TTL", 15*time.Minute),
+		TelegramArchiveBotToken: strings.TrimSpace(os.Getenv("TELEGRAM_ARCHIVE_BOT_TOKEN")),
+		TelegramArchiveAdminIDs: strings.TrimSpace(os.Getenv("TELEGRAM_ARCHIVE_ADMIN_IDS")),
+		TelegramArchiveAPIBaseURL: value("TELEGRAM_ARCHIVE_API_BASE_URL", "https://api.telegram.org"),
+		TelegramArchivePollTimeout: durationValue("TELEGRAM_ARCHIVE_POLL_TIMEOUT", 25*time.Second),
 	}
 	if c.Environment != "development" && c.Environment != "test" && c.Environment != "production" {
 		return c, errors.New("invalid APP_ENV")
