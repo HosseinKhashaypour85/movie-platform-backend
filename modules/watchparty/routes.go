@@ -19,7 +19,5 @@ func RegisterRoutes(r chi.Router, h *Handler) {
 }
 
 func RegisterWebSocketRoute(r chi.Router, hub *WSHub) {
-	r.Route("/watch-rooms", func(r chi.Router) {
-		r.Get("/{id}/ws", hub.HandleWebSocket)
-	})
+	r.Get("/watch-rooms/{id}/ws", hub.HandleWebSocket)
 }
