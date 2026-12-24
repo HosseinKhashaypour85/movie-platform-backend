@@ -19,6 +19,7 @@ type Config struct {
 	DBUser            string
 	DBPassword        string
 	DBName            string
+	DBTLS             string
 	DBMaxOpen         int
 	DBMaxIdle         int
 	DBConnMaxLifetime time.Duration
@@ -36,6 +37,7 @@ func Load() (Config, error) {
 		DBHost:         value("DB_HOST", "127.0.0.1"), DBPort: value("DB_PORT", "3306"),
 		DBUser: strings.TrimSpace(os.Getenv("DB_USER")), DBPassword: os.Getenv("DB_PASSWORD"),
 		DBName:    strings.TrimSpace(os.Getenv("DB_NAME")),
+		DBTLS:     strings.TrimSpace(os.Getenv("DB_TLS")),
 		DBMaxOpen: intValue("DB_MAX_OPEN_CONNS", 25), DBMaxIdle: intValue("DB_MAX_IDLE_CONNS", 10),
 		DBConnMaxLifetime: durationValue("DB_CONN_MAX_LIFETIME", 30*time.Minute),
 		JWTSecret:         []byte(os.Getenv("JWT_SECRET")), JWTIssuer: value("JWT_ISSUER", "movie-platform"),

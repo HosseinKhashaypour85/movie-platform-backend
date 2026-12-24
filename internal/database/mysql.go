@@ -14,8 +14,12 @@ import (
 func Open(cfg config.Config) (*gorm.DB, error) {
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=UTC",
 		cfg.DBUser, cfg.DBPassword, cfg.DBHost, cfg.DBPort, cfg.DBName)
-	if cfg.Environment == "production" {
-		dsn += "&tls=true"
+	tlsMode := cfg.DBTLS
+	if tlsMode == "" && cfg.Environment == "production" {
+		tlsMode = "true"
+	}
+	if tlsMode != "" && tlsMode != "false" {
+		dsn += "&tls=" + tlsMode
 	}
 	db, err := gorm.Open(mysqlDriver.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
