@@ -1,6 +1,6 @@
 ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS phone VARCHAR(15) NULL AFTER email,
-  ADD COLUMN IF NOT EXISTS phone_verified_at DATETIME(3) NULL AFTER phone;
+  ADD COLUMN phone VARCHAR(15) NULL AFTER email,
+  ADD COLUMN phone_verified_at DATETIME(3) NULL AFTER phone;
 
 CREATE UNIQUE INDEX ux_users_phone ON users (phone);
 
