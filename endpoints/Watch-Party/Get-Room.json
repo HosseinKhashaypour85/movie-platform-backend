@@ -1,0 +1,50 @@
+{
+  "name": "Get Watch Party Room Details",
+  "category": "Watch-Party",
+  "method": "GET",
+  "path": "/api/v1/watch-rooms/{id}",
+  "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000",
+  "description": "دریافت جزئیات اتاق تماشای گروهی و وضعیت لحظه‌ای پخش (فقط برای اعضای اتاق)",
+  "auth": {
+    "required": true,
+    "type": "Bearer",
+    "description": "نیازمند توکن JWT عضو اتاق"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}"
+  },
+  "url_params": {
+    "id": "شناسه UUID اتاق"
+  },
+  "query_params": {},
+  "request_body": null,
+  "request_fields": {},
+  "response_example": {
+    "status": 200,
+    "body": {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "host_id": 12,
+      "asset_id": 42,
+      "asset_kind": "movie",
+      "invite_code": "A7K9P2QX",
+      "status": "open",
+      "is_private": true,
+      "max_members": 10,
+      "created_at": "2026-12-24T08:50:00Z",
+      "updated_at": "2026-12-24T08:55:00Z",
+      "expires_at": "2026-12-24T12:50:00Z",
+      "state": {
+        "is_playing": true,
+        "position_seconds": 325,
+        "playback_rate": 1.0,
+        "updated_at": "2026-12-24T08:55:00Z",
+        "updated_by": 12
+      }
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X GET \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Watch-Party/Get-Room.bru"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "name": "Get Telegram Archive Submission",
+  "category": "Admin-Telegram-Archive",
+  "method": "GET",
+  "path": "/api/v1/admin/telegram-archive/submissions/{id}",
+  "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1",
+  "description": "دریافت جزئیات یک رکورد ثبت‌شده توسط ربات تلگرام آرشیو (فقط ادمین)",
+  "auth": {
+    "required": true,
+    "type": "Bearer (Admin)",
+    "description": "نیازمند توکن JWT با نقش admin"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}"
+  },
+  "url_params": {
+    "id": "شناسه رکورد"
+  },
+  "query_params": {},
+  "request_body": null,
+  "request_fields": {},
+  "response_example": {
+    "status": 200,
+    "body": {
+      "id": 1,
+      "telegram_chat_id": 123456789,
+      "telegram_msg_id": 540,
+      "telegram_user_id": 123456789,
+      "kind": "movie",
+      "title": "Inception 2010",
+      "caption": "فیلم: Inception 2010",
+      "source_url": "https://cdn.example.com/uploads/inception.mp4",
+      "telegram_file_id": "BAACAgQAAxkBAAIB...",
+      "file_type": "video",
+      "status": "pending",
+      "admin_note": "",
+      "created_at": "2026-12-24T08:30:00Z",
+      "updated_at": "2026-12-24T08:30:00Z"
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X GET \"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Admin-Telegram-Archive/Get-Submission.bru"
+  }
+}

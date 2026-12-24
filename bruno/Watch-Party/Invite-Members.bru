@@ -1,0 +1,28 @@
+meta {
+  name: Invite Members to Watch Party
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "user_ids": [
+    19,
+    25
+  ]
+}
+}

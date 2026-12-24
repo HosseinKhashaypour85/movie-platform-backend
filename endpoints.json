@@ -1,4 +1,4 @@
-﻿{
+{
   "base_url": "http://localhost:8080",
   "endpoints": [
     {
@@ -3398,6 +3398,797 @@
         "curl": "curl -X POST \"http://localhost:8080/internal/v1/worker/subtitle-jobs/1/complete\" \\\n  -H \"Authorization: Bearer <YOUR_WORKER_TOKEN>\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"status\":\"completed\",\"download_url\":\"https://storage.example.com/subtitles/job1_fa.vtt\",\"error_message\":\"\"}'",
         "javascript_fetch": "fetch(\"http://localhost:8080/internal/v1/worker/subtitle-jobs/1/complete\", {\n  method: \"POST\",\n  headers: { \"Authorization\": \"Bearer \" + workerToken, \"Content-Type\": \"application/json\" },\n  body: JSON.stringify({ status: \"completed\", download_url: \"https://storage.example.com/subtitles/job1_fa.vtt\", error_message: \"\" })\n}).then(r => r.json()).then(console.log);",
         "bruno": "bruno/Worker/Complete-Subtitle-Job.bru"
+      }
+    },
+    {
+      "name": "Send OTP (Faraz SMS)",
+      "category": "Auth",
+      "method": "POST",
+      "path": "/api/v1/auth/otp/send",
+      "url": "http://localhost:8080/api/v1/auth/otp/send",
+      "description": "ارسال کد تایید یکبارمصرف (OTP) از طریق وب‌سرویس پترن فراز اس ام اس (IPPanel Edge API) برای ورود، ثبت‌نام، تایید شماره موبایل یا بازیابی رمز عبور",
+      "auth": {
+        "required": false,
+        "type": "none",
+        "description": "اندپوینت عمومی (دارای محدودیت ارسال ساعتی و زمان انتظار ارسال مجدد)"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "phone": "09123456789",
+        "purpose": "login"
+      },
+      "request_fields": {
+        "phone": "شماره موبایل ایران (فرمت‌های 0912...، +98912... یا ارقام فارسی پشتیبانی می‌شوند)",
+        "purpose": "هدف ارسال کد: login | register | verify_phone | reset_password (پیش‌فرض: login)"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "message": "otp sent",
+          "phone": "09123456789",
+          "purpose": "login",
+          "expires_in": 120,
+          "resend_after": 60
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/auth/otp/send\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"phone\": \"09123456789\", \"purpose\": \"login\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/auth/otp/send\", {\"method\": \"POST\", \"headers\": {\"Content-Type\": \"application/json\"}, \"body\": \"{\\\"phone\\\": \\\"09123456789\\\", \\\"purpose\\\": \\\"login\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Auth/Send-OTP.bru"
+      }
+    },
+    {
+      "name": "Verify OTP & Login/Register (Faraz SMS)",
+      "category": "Auth",
+      "method": "POST",
+      "path": "/api/v1/auth/otp/verify",
+      "url": "http://localhost:8080/api/v1/auth/otp/verify",
+      "description": "تایید کد OTP ارسال‌شده با فراز اس ام اس و ورود یا ثبت‌نام خودکار کاربر همراه با صدور JWT Access Token و Refresh Token",
+      "auth": {
+        "required": false,
+        "type": "none",
+        "description": "اندپوینت عمومی"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "phone": "09123456789",
+        "code": "482910",
+        "purpose": "login",
+        "name": "حسین خشایارپور",
+        "email": "hossein@example.com"
+      },
+      "request_fields": {
+        "phone": "شماره موبایل ثبت‌شده",
+        "code": "کد ۶ رقمی پیامک‌شده از طریق فراز اس ام اس",
+        "purpose": "login یا register (پیش‌فرض: login)",
+        "name": "نام کاربر (اختیاری - در صورت ایجاد حساب جدید استفاده می‌شود)",
+        "email": "ایمیل کاربر (اختیاری - در صورت ایجاد حساب جدید)"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+          "refresh_token": "rft_9f8d7c6b5a4e3d2c1b0a...",
+          "token_type": "Bearer",
+          "expires_in": 900,
+          "is_new_user": true,
+          "user": {
+            "id": 12,
+            "name": "حسین خشایارپور",
+            "email": "hossein@example.com",
+            "phone": "09123456789",
+            "phone_verified_at": "2026-12-24T08:40:00Z",
+            "role": "user",
+            "is_active": true,
+            "created_at": "2026-12-24T08:40:00Z",
+            "updated_at": "2026-12-24T08:40:00Z"
+          }
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/auth/otp/verify\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"phone\": \"09123456789\", \"code\": \"482910\", \"purpose\": \"login\", \"name\": \"حسین خشایارپور\", \"email\": \"hossein@example.com\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/auth/otp/verify\", {\"method\": \"POST\", \"headers\": {\"Content-Type\": \"application/json\"}, \"body\": \"{\\\"phone\\\": \\\"09123456789\\\", \\\"code\\\": \\\"482910\\\", \\\"purpose\\\": \\\"login\\\", \\\"name\\\": \\\"حسین خشایارپور\\\", \\\"email\\\": \\\"hossein@example.com\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Auth/Verify-OTP.bru"
+      }
+    },
+    {
+      "name": "Reset Password with OTP (Faraz SMS)",
+      "category": "Auth",
+      "method": "POST",
+      "path": "/api/v1/auth/otp/reset-password",
+      "url": "http://localhost:8080/api/v1/auth/otp/reset-password",
+      "description": "بازنشانی رمز عبور کاربر با استفاده از کد OTP فراز اس ام اس (purpose=reset_password) و ابطال تمام نشست‌های فعال قبلی",
+      "auth": {
+        "required": false,
+        "type": "none",
+        "description": "اندپوینت عمومی"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "phone": "09123456789",
+        "code": "482910",
+        "new_password": "NewStrongPassword@2026!"
+      },
+      "request_fields": {
+        "phone": "شماره موبایل کاربر",
+        "code": "کد تایید ارسال‌شده با purpose=reset_password",
+        "new_password": "رمز عبور جدید (حداقل ۱۲ و حداکثر ۷۲ کاراکتر)"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "message": "password updated successfully"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/auth/otp/reset-password\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"phone\": \"09123456789\", \"code\": \"482910\", \"new_password\": \"NewStrongPassword@2026!\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/auth/otp/reset-password\", {\"method\": \"POST\", \"headers\": {\"Content-Type\": \"application/json\"}, \"body\": \"{\\\"phone\\\": \\\"09123456789\\\", \\\"code\\\": \\\"482910\\\", \\\"new_password\\\": \\\"NewStrongPassword@2026!\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Auth/Reset-Password-OTP.bru"
+      }
+    },
+    {
+      "name": "Verify & Link Phone Number",
+      "category": "Users",
+      "method": "POST",
+      "path": "/api/v1/profile/verify-phone",
+      "url": "http://localhost:8080/api/v1/profile/verify-phone",
+      "description": "اتصال و تایید شماره موبایل به حساب کاربری فعلی با استفاده از کد OTP ارسال‌شده با purpose=verify_phone",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT کاربر"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "phone": "09123456789",
+        "code": "739104"
+      },
+      "request_fields": {
+        "phone": "شماره موبایل ایران برای اتصال به پروفایل",
+        "code": "کد تایید ارسال‌شده با purpose=verify_phone"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "phone": "09123456789",
+          "phone_verified_at": "2026-12-24T08:45:00Z"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/profile/verify-phone\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"phone\": \"09123456789\", \"code\": \"739104\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/profile/verify-phone\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"phone\\\": \\\"09123456789\\\", \\\"code\\\": \\\"739104\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Users/Verify-Phone.bru"
+      }
+    },
+    {
+      "name": "Create Watch Party Room",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms",
+      "url": "http://localhost:8080/api/v1/watch-rooms",
+      "description": "ایجاد اتاق تماشای گروهی (Watch Party) برای یک فیلم یا قسمت سریال و دریافت کد دعوت اختصاصی",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT کاربر"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "asset_id": 42,
+        "asset_kind": "movie",
+        "is_private": true,
+        "max_members": 10
+      },
+      "request_fields": {
+        "asset_id": "شناسه فیلم یا قسمت سریال",
+        "asset_kind": "نوع محتوا: movie یا episode",
+        "is_private": "خصوصی بودن اتاق (پیش‌فرض true)",
+        "max_members": "حداکثر تعداد اعضا (پیش‌فرض 10)"
+      },
+      "response_example": {
+        "status": 201,
+        "body": {
+          "id": "550e8400-e29b-41d4-a716-446655440000",
+          "host_id": 12,
+          "asset_id": 42,
+          "asset_kind": "movie",
+          "invite_code": "A7K9P2QX",
+          "status": "open",
+          "is_private": true,
+          "max_members": 10,
+          "created_at": "2026-12-24T08:50:00Z",
+          "updated_at": "2026-12-24T08:50:00Z",
+          "expires_at": "2026-12-24T12:50:00Z"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"asset_id\": 42, \"asset_kind\": \"movie\", \"is_private\": true, \"max_members\": 10}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"asset_id\\\": 42, \\\"asset_kind\\\": \\\"movie\\\", \\\"is_private\\\": true, \\\"max_members\\\": 10}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Create-Room.bru"
+      }
+    },
+    {
+      "name": "Join Watch Party Room",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms/join",
+      "url": "http://localhost:8080/api/v1/watch-rooms/join",
+      "description": "عضویت در اتاق تماشای گروهی با استفاده از کد دعوت ۸ کاراکتری",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT کاربر"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {},
+      "query_params": {},
+      "request_body": {
+        "invite_code": "A7K9P2QX"
+      },
+      "request_fields": {
+        "invite_code": "کد دعوت اتاق"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "id": "550e8400-e29b-41d4-a716-446655440000",
+          "host_id": 12,
+          "asset_id": 42,
+          "asset_kind": "movie",
+          "invite_code": "A7K9P2QX",
+          "status": "open",
+          "is_private": true,
+          "max_members": 10,
+          "created_at": "2026-12-24T08:50:00Z",
+          "updated_at": "2026-12-24T08:52:00Z",
+          "expires_at": "2026-12-24T12:50:00Z"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/join\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"invite_code\": \"A7K9P2QX\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/join\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"invite_code\\\": \\\"A7K9P2QX\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Join-Room.bru"
+      }
+    },
+    {
+      "name": "Get Watch Party Room Details",
+      "category": "Watch-Party",
+      "method": "GET",
+      "path": "/api/v1/watch-rooms/{id}",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000",
+      "description": "دریافت جزئیات اتاق تماشای گروهی و وضعیت لحظه‌ای پخش (فقط برای اعضای اتاق)",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT عضو اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 200,
+        "body": {
+          "id": "550e8400-e29b-41d4-a716-446655440000",
+          "host_id": 12,
+          "asset_id": 42,
+          "asset_kind": "movie",
+          "invite_code": "A7K9P2QX",
+          "status": "open",
+          "is_private": true,
+          "max_members": 10,
+          "created_at": "2026-12-24T08:50:00Z",
+          "updated_at": "2026-12-24T08:55:00Z",
+          "expires_at": "2026-12-24T12:50:00Z",
+          "state": {
+            "is_playing": true,
+            "position_seconds": 325,
+            "playback_rate": 1.0,
+            "updated_at": "2026-12-24T08:55:00Z",
+            "updated_by": 12
+          }
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X GET \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Get-Room.bru"
+      }
+    },
+    {
+      "name": "List Watch Party Room Members",
+      "category": "Watch-Party",
+      "method": "GET",
+      "path": "/api/v1/watch-rooms/{id}/members",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members",
+      "description": "دریافت لیست اعضای حاضر در اتاق تماشای گروهی",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT عضو اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 200,
+        "body": {
+          "items": [
+            {
+              "id": 1,
+              "user_id": 12,
+              "user_name": "حسین خشایارپور",
+              "role": "host",
+              "joined_at": "2026-12-24T08:50:00Z",
+              "last_seen_at": "2026-12-24T08:55:00Z"
+            },
+            {
+              "id": 2,
+              "user_id": 19,
+              "user_name": "علی رضایی",
+              "role": "member",
+              "joined_at": "2026-12-24T08:52:00Z",
+              "last_seen_at": "2026-12-24T08:55:00Z"
+            }
+          ]
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X GET \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Get-Room-Members.bru"
+      }
+    },
+    {
+      "name": "Leave Watch Party Room",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms/{id}/leave",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave",
+      "description": "خروج کاربر از اتاق تماشای گروهی",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT عضو اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 204,
+        "body": null
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Leave-Room.bru"
+      }
+    },
+    {
+      "name": "Invite Members to Watch Party",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms/{id}/invite",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite",
+      "description": "افزودن مستقیم کاربران به اتاق توسط میزبان (Host Only)",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT میزبان اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": {
+        "user_ids": [
+          19,
+          25
+        ]
+      },
+      "request_fields": {
+        "user_ids": "آرایه‌ای از شناسه‌های کاربران برای دعوت (حداکثر ۵۰)"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "invited": 2
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"user_ids\": [19, 25]}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"user_ids\\\": [19, 25]}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Invite-Members.bru"
+      }
+    },
+    {
+      "name": "Kick Member from Watch Party",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms/{id}/kick/{userID}",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/kick/19",
+      "description": "اخراج یک عضو از اتاق توسط میزبان (Host Only)",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT میزبان اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق",
+        "userID": "شناسه کاربر هدف"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 204,
+        "body": null
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/kick/19\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/kick/19\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Kick-Member.bru"
+      }
+    },
+    {
+      "name": "Transfer Watch Party Host",
+      "category": "Watch-Party",
+      "method": "POST",
+      "path": "/api/v1/watch-rooms/{id}/transfer-host",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/transfer-host",
+      "description": "انتقال نقش میزبانی (Host) اتاق به یکی دیگر از اعضای اتاق",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT میزبان فعلی"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": {
+        "user_id": 19
+      },
+      "request_fields": {
+        "user_id": "شناسه عضو جدید برای میزبانی"
+      },
+      "response_example": {
+        "status": 204,
+        "body": null
+      },
+      "how_to_run": {
+        "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/transfer-host\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"user_id\": 19}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/transfer-host\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"user_id\\\": 19}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Transfer-Host.bru"
+      }
+    },
+    {
+      "name": "Close Watch Party Room",
+      "category": "Watch-Party",
+      "method": "DELETE",
+      "path": "/api/v1/watch-rooms/{id}",
+      "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000",
+      "description": "بستن کامل اتاق تماشای گروهی توسط میزبان (Host Only)",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "نیازمند توکن JWT میزبان اتاق"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 204,
+        "body": null
+      },
+      "how_to_run": {
+        "curl": "curl -X DELETE \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000\", {\"method\": \"DELETE\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/Close-Room.bru"
+      }
+    },
+    {
+      "name": "Watch Party WebSocket Stream",
+      "category": "Watch-Party",
+      "method": "GET",
+      "path": "/api/v1/watch-rooms/{id}/ws",
+      "url": "ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}",
+      "description": "اتصال وب‌سوکت برای همگام‌سازی لحظه‌ای پخش (play/pause/seek)، چت و ری‌اکشن در اتاق. توکن JWT هم از طریق هدر Authorization و هم از طریق کوئری ?token= پشتیبانی می‌شود.",
+      "auth": {
+        "required": true,
+        "type": "Bearer",
+        "description": "Authorization: Bearer <token> یا کوئری ?token=<token>"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Upgrade": "websocket",
+        "Connection": "Upgrade"
+      },
+      "url_params": {
+        "id": "شناسه UUID اتاق"
+      },
+      "query_params": {
+        "token": "توکن JWT برای کلاینت‌های مرورگر (اختیاری در صورت ارسال هدر Authorization)"
+      },
+      "request_body": {
+        "type": "seek",
+        "payload": {
+          "position_seconds": 420
+        }
+      },
+      "request_fields": {
+        "type": "نوع رویداد کلاینت: play | pause | seek | chat_message | reaction | sync_request | ping",
+        "payload": "داده مرتبط با رویداد (مثلاً position_seconds یا text)"
+      },
+      "response_example": {
+        "status": 101,
+        "body": {
+          "type": "playback_updated",
+          "room_id": "550e8400-e29b-41d4-a716-446655440000",
+          "user_id": 12,
+          "timestamp": 1798102500,
+          "payload": {
+            "is_playing": true,
+            "position_seconds": 420,
+            "playback_rate": 1.0
+          }
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X GET \"ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Upgrade: websocket\" \\\n  -H \"Connection: Upgrade\" \\\n  -d '{\"type\": \"seek\", \"payload\": {\"position_seconds\": 420}}'",
+        "javascript_fetch": "fetch(\"ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Upgrade\": \"websocket\", \"Connection\": \"Upgrade\"}, \"body\": \"{\\\"type\\\": \\\"seek\\\", \\\"payload\\\": {\\\"position_seconds\\\": 420}}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Watch-Party/WebSocket-Connect.bru"
+      }
+    },
+    {
+      "name": "List Telegram Archive Submissions",
+      "category": "Admin-Telegram-Archive",
+      "method": "GET",
+      "path": "/api/v1/admin/telegram-archive/submissions",
+      "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions?status=pending&page=1&limit=20",
+      "description": "مشاهده لیست فیلم‌ها و سریال‌های ارسال‌شده از طریق ربات تلگرام آرشیو با امکان فیلتر وضعیت و نوع محتوا (فقط ادمین)",
+      "auth": {
+        "required": true,
+        "type": "Bearer (Admin)",
+        "description": "نیازمند توکن JWT با نقش admin"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {},
+      "query_params": {
+        "status": "فیلتر وضعیت: pending | approved | rejected",
+        "kind": "فیلتر نوع محتوا: movie | series | unknown",
+        "page": "شماره صفحه (پیش‌فرض 1)",
+        "limit": "تعداد آیتم در هر صفحه (پیش‌فرض 20، حداکثر 100)"
+      },
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 200,
+        "body": {
+          "items": [
+            {
+              "id": 1,
+              "telegram_chat_id": 123456789,
+              "telegram_msg_id": 540,
+              "telegram_user_id": 123456789,
+              "kind": "movie",
+              "title": "Inception 2010",
+              "caption": "فیلم: Inception 2010",
+              "source_url": "",
+              "telegram_file_id": "BAACAgQAAxkBAAIB...",
+              "file_type": "video",
+              "status": "pending",
+              "admin_note": "",
+              "created_at": "2026-12-24T08:30:00Z",
+              "updated_at": "2026-12-24T08:30:00Z"
+            }
+          ],
+          "page": 1,
+          "limit": 20,
+          "total": 1
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X GET \"http://localhost:8080/api/v1/admin/telegram-archive/submissions?status=pending&page=1&limit=20\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions?status=pending&page=1&limit=20\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Admin-Telegram-Archive/List-Submissions.bru"
+      }
+    },
+    {
+      "name": "Get Telegram Archive Submission",
+      "category": "Admin-Telegram-Archive",
+      "method": "GET",
+      "path": "/api/v1/admin/telegram-archive/submissions/{id}",
+      "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1",
+      "description": "دریافت جزئیات یک رکورد ثبت‌شده توسط ربات تلگرام آرشیو (فقط ادمین)",
+      "auth": {
+        "required": true,
+        "type": "Bearer (Admin)",
+        "description": "نیازمند توکن JWT با نقش admin"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه رکورد"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 200,
+        "body": {
+          "id": 1,
+          "telegram_chat_id": 123456789,
+          "telegram_msg_id": 540,
+          "telegram_user_id": 123456789,
+          "kind": "movie",
+          "title": "Inception 2010",
+          "caption": "فیلم: Inception 2010",
+          "source_url": "https://cdn.example.com/uploads/inception.mp4",
+          "telegram_file_id": "BAACAgQAAxkBAAIB...",
+          "file_type": "video",
+          "status": "pending",
+          "admin_note": "",
+          "created_at": "2026-12-24T08:30:00Z",
+          "updated_at": "2026-12-24T08:30:00Z"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X GET \"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Admin-Telegram-Archive/Get-Submission.bru"
+      }
+    },
+    {
+      "name": "Update Telegram Archive Submission",
+      "category": "Admin-Telegram-Archive",
+      "method": "PATCH",
+      "path": "/api/v1/admin/telegram-archive/submissions/{id}",
+      "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1",
+      "description": "تایید، رد یا ویرایش مشخصات رکورد ثبت‌شده از ربات تلگرام آرشیو (فقط ادمین)",
+      "auth": {
+        "required": true,
+        "type": "Bearer (Admin)",
+        "description": "نیازمند توکن JWT با نقش admin"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}",
+        "Content-Type": "application/json"
+      },
+      "url_params": {
+        "id": "شناسه رکورد"
+      },
+      "query_params": {},
+      "request_body": {
+        "status": "approved",
+        "kind": "movie",
+        "title": "Inception (2010)",
+        "source_url": "https://s3.example.com/raw/inception.mp4",
+        "admin_note": "تایید شد و آماده انتقال به صف ترنسکد"
+      },
+      "request_fields": {
+        "status": "وضعیت جدید: pending | approved | rejected",
+        "kind": "نوع محتوا: movie | series | unknown",
+        "title": "عنوان اصلاح‌شده",
+        "source_url": "لینک فایل منبع پس از دانلود/انتقال",
+        "admin_note": "یادداشت ادمین"
+      },
+      "response_example": {
+        "status": 200,
+        "body": {
+          "id": 1,
+          "telegram_chat_id": 123456789,
+          "telegram_msg_id": 540,
+          "telegram_user_id": 123456789,
+          "kind": "movie",
+          "title": "Inception (2010)",
+          "caption": "فیلم: Inception 2010",
+          "source_url": "https://s3.example.com/raw/inception.mp4",
+          "telegram_file_id": "BAACAgQAAxkBAAIB...",
+          "file_type": "video",
+          "status": "approved",
+          "admin_note": "تایید شد و آماده انتقال به صف ترنسکد",
+          "created_at": "2026-12-24T08:30:00Z",
+          "updated_at": "2026-12-24T09:00:00Z"
+        }
+      },
+      "how_to_run": {
+        "curl": "curl -X PATCH \"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"status\": \"approved\", \"kind\": \"movie\", \"title\": \"Inception (2010)\", \"source_url\": \"https://s3.example.com/raw/inception.mp4\", \"admin_note\": \"تایید شد و آماده انتقال به صف ترنسکد\"}'",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\", {\"method\": \"PATCH\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"status\\\": \\\"approved\\\", \\\"kind\\\": \\\"movie\\\", \\\"title\\\": \\\"Inception (2010)\\\", \\\"source_url\\\": \\\"https://s3.example.com/raw/inception.mp4\\\", \\\"admin_note\\\": \\\"تایید شد و آماده انتقال به صف ترنسکد\\\"}\"}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Admin-Telegram-Archive/Update-Submission.bru"
+      }
+    },
+    {
+      "name": "Delete Telegram Archive Submission",
+      "category": "Admin-Telegram-Archive",
+      "method": "DELETE",
+      "path": "/api/v1/admin/telegram-archive/submissions/{id}",
+      "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1",
+      "description": "حذف نرم (Soft Delete) یک رکورد از آرشیو تلگرام (فقط ادمین)",
+      "auth": {
+        "required": true,
+        "type": "Bearer (Admin)",
+        "description": "نیازمند توکن JWT با نقش admin"
+      },
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "url_params": {
+        "id": "شناسه رکورد"
+      },
+      "query_params": {},
+      "request_body": null,
+      "request_fields": {},
+      "response_example": {
+        "status": 204,
+        "body": null
+      },
+      "how_to_run": {
+        "curl": "curl -X DELETE \"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+        "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\", {\"method\": \"DELETE\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+        "bruno": "bruno/Admin-Telegram-Archive/Delete-Submission.bru"
       }
     }
   ],

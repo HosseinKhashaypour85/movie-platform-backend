@@ -1,0 +1,29 @@
+meta {
+  name: Update Telegram Archive Submission
+  type: http
+  seq: 17
+}
+
+patch {
+  url: {{baseUrl}}/api/v1/admin/telegram-archive/submissions/1
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "status": "approved",
+  "kind": "movie",
+  "title": "Inception (2010)",
+  "source_url": "https://s3.example.com/raw/inception.mp4",
+  "admin_note": "تایید شد و آماده انتقال به صف ترنسکد"
+}
+}

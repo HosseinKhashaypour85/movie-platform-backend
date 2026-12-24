@@ -1,6 +1,10 @@
 package users
 
-import "gorm.io/gorm"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 type Repository struct {
 	DB *gorm.DB
@@ -20,10 +24,25 @@ func (r *Repository) FindByEmail(email string) (*User, error) {
 	return &user, err
 }
 
+func (r *Repository) FindByPhone(phone string) (*User, error) {
+	var user User
+	err := r.DB.Where("phone = ?", phone).First(&user).Error
+	return &user, err
+}
+
 func (r *Repository) FindByID(id uint) (*User, error) {
 	var user User
-
 	err := r.DB.First(&user, id).Error
-
 	return &user, err
+}
+
+func (r *Repository) MarkPhoneVerified(userID uint, phone string, verifiedAt time.Time) error {
+	return r.DB.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
+		"phone":             phone,
+		"phone_verified_at": verifiedAt,
+	}).Error
+}
+
+func (r *Repository) UpdatePassword(userID uint, passwordHash string) error {
+	return r.DB.Model(&User{}).Where("id = ?", userID).Update("password", passwordHash).Error
 }

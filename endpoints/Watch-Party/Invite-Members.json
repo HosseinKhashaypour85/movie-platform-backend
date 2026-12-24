@@ -1,0 +1,41 @@
+{
+  "name": "Invite Members to Watch Party",
+  "category": "Watch-Party",
+  "method": "POST",
+  "path": "/api/v1/watch-rooms/{id}/invite",
+  "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite",
+  "description": "افزودن مستقیم کاربران به اتاق توسط میزبان (Host Only)",
+  "auth": {
+    "required": true,
+    "type": "Bearer",
+    "description": "نیازمند توکن JWT میزبان اتاق"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}",
+    "Content-Type": "application/json"
+  },
+  "url_params": {
+    "id": "شناسه UUID اتاق"
+  },
+  "query_params": {},
+  "request_body": {
+    "user_ids": [
+      19,
+      25
+    ]
+  },
+  "request_fields": {
+    "user_ids": "آرایه‌ای از شناسه‌های کاربران برای دعوت (حداکثر ۵۰)"
+  },
+  "response_example": {
+    "status": 200,
+    "body": {
+      "invited": 2
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"user_ids\": [19, 25]}'",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"user_ids\\\": [19, 25]}\"}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Watch-Party/Invite-Members.bru"
+  }
+}

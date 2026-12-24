@@ -10,6 +10,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 	"movie-platform/internal/config"
+	"movie-platform/modules/sms"
 	"movie-platform/modules/users"
 )
 
@@ -22,11 +23,16 @@ var (
 type Service struct {
 	Users    *users.Repository
 	Sessions *SessionRepository
+	OTP      *sms.OTPService
 	Config   config.Config
 }
 
-func NewService(u *users.Repository, sessions *SessionRepository, c config.Config) *Service {
-	return &Service{Users: u, Sessions: sessions, Config: c}
+func NewService(u *users.Repository, sessions *SessionRepository, c config.Config, otp ...*sms.OTPService) *Service {
+	var otpSvc *sms.OTPService
+	if len(otp) > 0 {
+		otpSvc = otp[0]
+	}
+	return &Service{Users: u, Sessions: sessions, OTP: otpSvc, Config: c}
 }
 func validate(name, email, password string) error {
 	name = strings.TrimSpace(name)
@@ -73,18 +79,26 @@ func (s *Service) LoginWithSession(email, password, userAgent, ip string) (strin
 	if !u.IsActive || bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(password)) != nil {
 		return "", "", nil, ErrInvalidCredentials
 	}
-	now := time.Now()
-	c := jwt.MapClaims{"user_id": u.ID, "role": u.Role, "iss": s.Config.JWTIssuer, "sub": fmt.Sprint(u.ID), "iat": now.Unix(), "exp": now.Add(s.Config.JWTTTL).Unix()}
-	t := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
-	signed, e := t.SignedString(s.Config.JWTSecret)
-	if e != nil {
-		return "", "", nil, e
-	}
-	refresh, err := s.Sessions.Create(u.ID, userAgent, ip)
+	signed, refresh, err := s.issueTokens(u, userAgent, ip)
 	if err != nil {
 		return "", "", nil, err
 	}
 	return signed, refresh, u, nil
+}
+
+func (s *Service) issueTokens(u *users.User, userAgent, ip string) (string, string, error) {
+	now := time.Now()
+	c := jwt.MapClaims{"user_id": u.ID, "role": u.Role, "iss": s.Config.JWTIssuer, "sub": fmt.Sprint(u.ID), "iat": now.Unix(), "exp": now.Add(s.Config.JWTTTL).Unix()}
+	t := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
+	signed, err := t.SignedString(s.Config.JWTSecret)
+	if err != nil {
+		return "", "", err
+	}
+	refresh, err := s.Sessions.Create(u.ID, userAgent, ip)
+	if err != nil {
+		return "", "", err
+	}
+	return signed, refresh, nil
 }
 
 func (s *Service) Refresh(raw string) (string, string, error) {

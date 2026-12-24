@@ -1,0 +1,15 @@
+meta {
+  name: Kick Member from Watch Party
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/kick/19
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

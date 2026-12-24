@@ -1,0 +1,58 @@
+{
+  "name": "Verify OTP & Login/Register (Faraz SMS)",
+  "category": "Auth",
+  "method": "POST",
+  "path": "/api/v1/auth/otp/verify",
+  "url": "http://localhost:8080/api/v1/auth/otp/verify",
+  "description": "تایید کد OTP ارسال‌شده با فراز اس ام اس و ورود یا ثبت‌نام خودکار کاربر همراه با صدور JWT Access Token و Refresh Token",
+  "auth": {
+    "required": false,
+    "type": "none",
+    "description": "اندپوینت عمومی"
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "url_params": {},
+  "query_params": {},
+  "request_body": {
+    "phone": "09123456789",
+    "code": "482910",
+    "purpose": "login",
+    "name": "حسین خشایارپور",
+    "email": "hossein@example.com"
+  },
+  "request_fields": {
+    "phone": "شماره موبایل ثبت‌شده",
+    "code": "کد ۶ رقمی پیامک‌شده از طریق فراز اس ام اس",
+    "purpose": "login یا register (پیش‌فرض: login)",
+    "name": "نام کاربر (اختیاری - در صورت ایجاد حساب جدید استفاده می‌شود)",
+    "email": "ایمیل کاربر (اختیاری - در صورت ایجاد حساب جدید)"
+  },
+  "response_example": {
+    "status": 200,
+    "body": {
+      "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+      "refresh_token": "rft_9f8d7c6b5a4e3d2c1b0a...",
+      "token_type": "Bearer",
+      "expires_in": 900,
+      "is_new_user": true,
+      "user": {
+        "id": 12,
+        "name": "حسین خشایارپور",
+        "email": "hossein@example.com",
+        "phone": "09123456789",
+        "phone_verified_at": "2026-12-24T08:40:00Z",
+        "role": "user",
+        "is_active": true,
+        "created_at": "2026-12-24T08:40:00Z",
+        "updated_at": "2026-12-24T08:40:00Z"
+      }
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X POST \"http://localhost:8080/api/v1/auth/otp/verify\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"phone\": \"09123456789\", \"code\": \"482910\", \"purpose\": \"login\", \"name\": \"حسین خشایارپور\", \"email\": \"hossein@example.com\"}'",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/auth/otp/verify\", {\"method\": \"POST\", \"headers\": {\"Content-Type\": \"application/json\"}, \"body\": \"{\\\"phone\\\": \\\"09123456789\\\", \\\"code\\\": \\\"482910\\\", \\\"purpose\\\": \\\"login\\\", \\\"name\\\": \\\"حسین خشایارپور\\\", \\\"email\\\": \\\"hossein@example.com\\\"}\"}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Auth/Verify-OTP.bru"
+  }
+}

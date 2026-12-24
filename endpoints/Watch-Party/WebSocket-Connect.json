@@ -1,0 +1,53 @@
+{
+  "name": "Watch Party WebSocket Stream",
+  "category": "Watch-Party",
+  "method": "GET",
+  "path": "/api/v1/watch-rooms/{id}/ws",
+  "url": "ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}",
+  "description": "اتصال وب‌سوکت برای همگام‌سازی لحظه‌ای پخش (play/pause/seek)، چت و ری‌اکشن در اتاق. توکن JWT هم از طریق هدر Authorization و هم از طریق کوئری ?token= پشتیبانی می‌شود.",
+  "auth": {
+    "required": true,
+    "type": "Bearer",
+    "description": "Authorization: Bearer <token> یا کوئری ?token=<token>"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}",
+    "Upgrade": "websocket",
+    "Connection": "Upgrade"
+  },
+  "url_params": {
+    "id": "شناسه UUID اتاق"
+  },
+  "query_params": {
+    "token": "توکن JWT برای کلاینت‌های مرورگر (اختیاری در صورت ارسال هدر Authorization)"
+  },
+  "request_body": {
+    "type": "seek",
+    "payload": {
+      "position_seconds": 420
+    }
+  },
+  "request_fields": {
+    "type": "نوع رویداد کلاینت: play | pause | seek | chat_message | reaction | sync_request | ping",
+    "payload": "داده مرتبط با رویداد (مثلاً position_seconds یا text)"
+  },
+  "response_example": {
+    "status": 101,
+    "body": {
+      "type": "playback_updated",
+      "room_id": "550e8400-e29b-41d4-a716-446655440000",
+      "user_id": 12,
+      "timestamp": 1798102500,
+      "payload": {
+        "is_playing": true,
+        "position_seconds": 420,
+        "playback_rate": 1.0
+      }
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X GET \"ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Upgrade: websocket\" \\\n  -H \"Connection: Upgrade\" \\\n  -d '{\"type\": \"seek\", \"payload\": {\"position_seconds\": 420}}'",
+    "javascript_fetch": "fetch(\"ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Upgrade\": \"websocket\", \"Connection\": \"Upgrade\"}, \"body\": \"{\\\"type\\\": \\\"seek\\\", \\\"payload\\\": {\\\"position_seconds\\\": 420}}\"}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Watch-Party/WebSocket-Connect.bru"
+  }
+}

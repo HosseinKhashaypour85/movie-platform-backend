@@ -1,0 +1,25 @@
+meta {
+  name: Join Watch Party Room
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/watch-rooms/join
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "invite_code": "A7K9P2QX"
+}
+}

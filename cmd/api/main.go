@@ -21,6 +21,8 @@ import (
 	"movie-platform/modules/engagement"
 	"movie-platform/modules/media"
 	"movie-platform/modules/notifications"
+	"movie-platform/modules/sms"
+	telegramarchive "movie-platform/modules/telegram_archive"
 	"movie-platform/modules/users"
 	"movie-platform/modules/watch_history"
 	"movie-platform/modules/watchparty"
@@ -52,6 +54,8 @@ func main() {
 		if err := db.AutoMigrate(
 			&users.User{},
 			&auth.Session{},
+			&sms.OTP{},
+			&sms.SMSLog{},
 			&ads.Campaign{},
 			&ads.Event{},
 			&media.Asset{},
@@ -72,15 +76,31 @@ func main() {
 			&watchparty.WatchRoom{},
 			&watchparty.WatchRoomMember{},
 			&watchparty.WatchRoomState{},
+			&telegramarchive.Submission{},
 		); err != nil {
 			logger.Error("migration failed", "error", err)
 			os.Exit(1)
 		}
 	}
 
+	otpService, _, err := sms.LoadOTPServiceFromEnv(db, string(cfg.JWTSecret))
+	if err != nil {
+		logger.Error("faraz sms configuration failed", "error", err)
+		os.Exit(1)
+	}
+	if otpService != nil {
+		logger.Info("faraz sms otp authentication enabled")
+	}
+
+	telegramCfg, err := telegramarchive.LoadConfig()
+	if err != nil {
+		logger.Error("telegram archive configuration failed", "error", err)
+		os.Exit(1)
+	}
+
 	userRepo := users.NewRepository(db)
-	userHandler := users.NewHandler(db)
-	authHandler := auth.NewHandler(auth.NewService(userRepo, auth.NewSessionRepository(db), cfg))
+	userHandler := users.NewHandler(db, otpService)
+	authHandler := auth.NewHandler(auth.NewService(userRepo, auth.NewSessionRepository(db), cfg, otpService))
 	historyHandler := watch_history.NewHandler(watch_history.NewService(watch_history.NewRepository(db)))
 	catalogHandler := catalog.NewHandler(catalog.NewService(catalog.NewRepository(db)))
 	engagementHandler := engagement.NewHandler(engagement.NewService(engagement.NewRepository(db)))
@@ -99,6 +119,7 @@ func main() {
 		os.Exit(1)
 	}
 	notificationHandler := notifications.NewHandler(db)
+	telegramArchiveHandler := telegramarchive.NewHandler(db)
 
 	wpConfig := watchparty.LoadConfig()
 	wpBroadcaster := watchparty.NewInMemoryBroadcaster()
@@ -152,6 +173,7 @@ func main() {
 			media.RegisterAdminRoutes(protected, mediaHandler)
 			media.RegisterUploadRoutes(protected, uploadHandler)
 			notifications.RegisterAdminRoutes(protected, notificationHandler)
+			telegramarchive.RegisterAdminRoutes(protected, telegramArchiveHandler)
 		})
 
 		r.Group(func(p chi.Router) {
@@ -162,13 +184,17 @@ func main() {
 			notifications.RegisterUserRoutes(p, notificationHandler)
 			engagement.RegisterProtectedRoutes(p, engagementHandler)
 			watchparty.RegisterRoutes(p, wpHandler)
+			watchparty.RegisterWebSocketRoute(p, wpHub)
 		})
 	})
 
-	router.Route("/api/v1", func(r chi.Router) {
-		r.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
-		watchparty.RegisterWebSocketRoute(r, wpHub)
-	})
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	if telegramCfg.Token != "" {
+		bot := telegramarchive.NewBot(db, telegramCfg)
+		go bot.Run(stop)
+	}
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -187,8 +213,6 @@ func main() {
 		}
 	}()
 
-	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 	<-stop.Done()
 
 	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)

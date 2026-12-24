@@ -1,0 +1,31 @@
+{
+  "name": "Leave Watch Party Room",
+  "category": "Watch-Party",
+  "method": "POST",
+  "path": "/api/v1/watch-rooms/{id}/leave",
+  "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave",
+  "description": "خروج کاربر از اتاق تماشای گروهی",
+  "auth": {
+    "required": true,
+    "type": "Bearer",
+    "description": "نیازمند توکن JWT عضو اتاق"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}"
+  },
+  "url_params": {
+    "id": "شناسه UUID اتاق"
+  },
+  "query_params": {},
+  "request_body": null,
+  "request_fields": {},
+  "response_example": {
+    "status": 204,
+    "body": null
+  },
+  "how_to_run": {
+    "curl": "curl -X POST \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave\", {\"method\": \"POST\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Watch-Party/Leave-Room.bru"
+  }
+}

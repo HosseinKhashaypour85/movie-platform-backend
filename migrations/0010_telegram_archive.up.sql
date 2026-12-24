@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS submissions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  telegram_chat_id BIGINT NOT NULL,
+  telegram_msg_id INT NOT NULL,
+  telegram_user_id BIGINT NOT NULL,
+  kind VARCHAR(20) NULL,
+  title VARCHAR(255) NULL,
+  caption TEXT NULL,
+  source_url VARCHAR(1000) NULL,
+  telegram_file_id VARCHAR(1000) NULL,
+  file_type VARCHAR(50) NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  admin_note TEXT NULL,
+  created_at DATETIME(3) NULL,
+  updated_at DATETIME(3) NULL,
+  deleted_at DATETIME(3) NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY idx_telegram_message (telegram_chat_id, telegram_msg_id),
+  KEY idx_submissions_telegram_user_id (telegram_user_id),
+  KEY idx_submissions_kind (kind),
+  KEY idx_submissions_status (status),
+  KEY idx_submissions_deleted_at (deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

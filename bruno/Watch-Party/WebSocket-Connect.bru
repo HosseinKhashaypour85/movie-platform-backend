@@ -1,0 +1,28 @@
+meta {
+  name: Watch Party WebSocket Stream
+  type: http
+  seq: 14
+}
+
+get {
+  url: {{baseUrl}}/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "type": "seek",
+  "payload": {
+    "position_seconds": 420
+  }
+}
+}

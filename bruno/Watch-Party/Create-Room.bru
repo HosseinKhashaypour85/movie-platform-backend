@@ -1,0 +1,28 @@
+meta {
+  name: Create Watch Party Room
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/v1/watch-rooms
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "asset_id": 42,
+  "asset_kind": "movie",
+  "is_private": true,
+  "max_members": 10
+}
+}

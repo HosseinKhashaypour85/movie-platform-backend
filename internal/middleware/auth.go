@@ -24,13 +24,19 @@ type Claims struct {
 func Auth(secret []byte, issuer string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var rawToken string
 			p := strings.Fields(r.Header.Get("Authorization"))
-			if len(p) != 2 || !strings.EqualFold(p[0], "Bearer") {
+			if len(p) == 2 && strings.EqualFold(p[0], "Bearer") {
+				rawToken = p[1]
+			} else if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				rawToken = strings.TrimSpace(r.URL.Query().Get("token"))
+			}
+			if rawToken == "" {
 				httpx.Error(w, 401, "unauthorized", "valid bearer token required")
 				return
 			}
 			c := &Claims{}
-			t, e := jwt.ParseWithClaims(p[1], c, func(t *jwt.Token) (any, error) {
+			t, e := jwt.ParseWithClaims(rawToken, c, func(t *jwt.Token) (any, error) {
 				if t.Method != jwt.SigningMethodHS256 {
 					return nil, jwt.ErrSignatureInvalid
 				}

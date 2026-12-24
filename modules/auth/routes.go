@@ -9,6 +9,9 @@ func RegisterRoutes(r chi.Router, h *Handler) {
 	r.Post("/auth/register", h.Register)
 	r.Post("/auth/login", h.Login)
 	r.Post("/auth/refresh", h.Refresh)
+	r.Post("/auth/otp/send", h.SendOTP)
+	r.Post("/auth/otp/verify", h.VerifyOTP)
+	r.Post("/auth/otp/reset-password", h.ResetPasswordWithOTP)
 	r.Group(func(p chi.Router) {
 		p.Use(middleware.Auth(h.Service.Config.JWTSecret, h.Service.Config.JWTIssuer))
 		p.Post("/auth/logout", h.Logout)

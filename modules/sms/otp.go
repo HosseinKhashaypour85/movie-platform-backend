@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
-	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -16,12 +16,13 @@ import (
 )
 
 type OTPConfig struct {
-	PatternCode    string
-	HashSecret     string
-	Length         int
+	PatternCode     string
+	ParamName       string
+	HashSecret      string
+	Length          int
 	TTL             time.Duration
-	ResendCooldown time.Duration
-	MaxAttempts    int
+	ResendCooldown  time.Duration
+	MaxAttempts     int
 	MaxSendsPerHour int
 }
 
@@ -36,31 +37,27 @@ func NewOTPService(
 	repository *Repository,
 	cfg OTPConfig,
 ) (*OTPService, error) {
-
 	if len(cfg.HashSecret) < 32 {
 		return nil, fmt.Errorf("OTP hash secret must be at least 32 characters")
 	}
-
-	if cfg.PatternCode == "" {
+	if strings.TrimSpace(cfg.PatternCode) == "" {
 		return nil, fmt.Errorf("OTP pattern code is required")
 	}
-
+	if strings.TrimSpace(cfg.ParamName) == "" {
+		cfg.ParamName = "verification_code"
+	}
 	if cfg.Length < 4 || cfg.Length > 8 {
 		cfg.Length = 6
 	}
-
 	if cfg.TTL <= 0 {
 		cfg.TTL = 2 * time.Minute
 	}
-
 	if cfg.ResendCooldown <= 0 {
 		cfg.ResendCooldown = time.Minute
 	}
-
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 5
 	}
-
 	if cfg.MaxSendsPerHour <= 0 {
 		cfg.MaxSendsPerHour = 5
 	}
@@ -72,13 +69,17 @@ func NewOTPService(
 	}, nil
 }
 
+func (s *OTPService) Config() OTPConfig {
+	return s.config
+}
+
 func generateOTP(length int) (string, error) {
-	max := 1
+	maxVal := int64(1)
 	for i := 0; i < length; i++ {
-		max *= 10
+		maxVal *= 10
 	}
 
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	n, err := rand.Int(rand.Reader, big.NewInt(maxVal))
 	if err != nil {
 		return "", err
 	}
@@ -97,17 +98,16 @@ func (s *OTPService) Send(
 	phone string,
 	purpose string,
 ) error {
-
-	phone, err := normalizePhone(phone)
+	phone, err := NormalizePhone(phone)
 	if err != nil {
 		return err
 	}
 
-	if !validPurpose(purpose) {
+	if !ValidPurpose(purpose) {
 		return ErrInvalidOTP
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 
 	latest, err := s.repository.GetLatestOTP(phone, purpose)
 	if err == nil && now.Sub(latest.CreatedAt) < s.config.ResendCooldown {
@@ -147,11 +147,10 @@ func (s *OTPService) Send(
 		phone,
 		s.config.PatternCode,
 		map[string]string{
-			"code": code,
+			s.config.ParamName: code,
 		},
 		"otp",
 	)
-
 	if err != nil {
 		return err
 	}
@@ -159,7 +158,7 @@ func (s *OTPService) Send(
 	return nil
 }
 
-func validPurpose(purpose string) bool {
+func ValidPurpose(purpose string) bool {
 	switch purpose {
 	case "login", "register", "verify_phone", "reset_password":
 		return true
@@ -173,13 +172,13 @@ func (s *OTPService) Verify(
 	purpose string,
 	code string,
 ) error {
-
-	phone, err := normalizePhone(phone)
+	phone, err := NormalizePhone(phone)
 	if err != nil {
 		return err
 	}
 
-	if !validPurpose(purpose) || len(code) != s.config.Length {
+	code = strings.TrimSpace(code)
+	if !ValidPurpose(purpose) || len(code) != s.config.Length {
 		return ErrInvalidOTP
 	}
 
@@ -189,44 +188,44 @@ func (s *OTPService) Verify(
 		}
 	}
 
-	return s.repository.db.Transaction(func(tx *gorm.DB) error {
+	var verifyErr error
+	txErr := s.repository.db.Transaction(func(tx *gorm.DB) error {
 		var otp OTP
 
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where(`
-				phone = ?
-				AND purpose = ?
-				AND consumed_at IS NULL
-			`, phone, purpose).
+			Where("phone = ? AND purpose = ? AND consumed_at IS NULL", phone, purpose).
 			Order("created_at DESC").
 			First(&otp).Error
-
 		if err != nil {
 			if err == gorm.ErrRecordNotFound {
-				return ErrOTPNotFound
+				verifyErr = ErrOTPNotFound
+				return nil
 			}
 			return err
 		}
 
-		now := time.Now()
+		now := time.Now().UTC()
 
 		if now.After(otp.ExpiresAt) {
-			return ErrExpiredOTP
+			verifyErr = ErrExpiredOTP
+			return nil
 		}
 
 		if otp.Attempts >= s.config.MaxAttempts {
-			return ErrTooManyAttempts
+			verifyErr = ErrTooManyAttempts
+			return nil
 		}
 
 		otp.Attempts++
 
 		expected := s.hashCode(phone, purpose, code)
-
 		if !hmac.Equal([]byte(expected), []byte(otp.CodeHash)) {
 			if err := tx.Save(&otp).Error; err != nil {
 				return err
 			}
-			return ErrInvalidOTP
+			// Return nil from transaction so the failed attempt increment is committed.
+			verifyErr = ErrInvalidOTP
+			return nil
 		}
 
 		otp.VerifiedAt = &now
@@ -234,7 +233,8 @@ func (s *OTPService) Verify(
 
 		return tx.Save(&otp).Error
 	})
+	if txErr != nil {
+		return txErr
+	}
+	return verifyErr
 }
-
-// Keeps strconv imported for optional numeric conversion in extensions.
-var _ = strconv.Itoa

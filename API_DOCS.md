@@ -1,7 +1,7 @@
 # Movie Platform Backend - API Docs & Bruno Collection
 
 مستندات رسمی، جامع و کالکشن کامل **Bruno** و **OpenAPI 3.0.3** برای وب‌سرویس پلتفرم پخش فیلم و سریال (Movie Platform Backend).
-این مستندات شامل **نمونه کامل Request و Response به صورت JSON برای تک‌تک ۶۸ اندپوینت** سامانه همراه با کدهای آماده cURL، هدرها، پارامترها و توضیحات فارسی می‌باشد.
+این مستندات شامل **نمونه کامل Request و Response به صورت JSON برای تک‌تک ۸۶ اندپوینت** سامانه همراه با کدهای آماده cURL، هدرها، پارامترها و توضیحات فارسی می‌باشد.
 
 ---
 
@@ -9,7 +9,7 @@
 
 ```text
 ├── openapi.yaml                  # مستندات کامل استاندارد OpenAPI 3.0.3 (YAML)
-├── endpoints.json                # کاتالوگ جامع تمام ۶۸ اندپوینت به صورت یک فایل JSON یکپارچه
+├── endpoints.json                # کاتالوگ جامع تمام ۸۶ اندپوینت به صورت یک فایل JSON یکپارچه
 ├── endpoints/                    # فایل‌های JSON استاندارد تک‌تک اندپوینت‌ها (شامل مقادیر نمونه و نحوه اجرا)
 ├── bruno.json                    # فایل کانفیگ کالکشن اصلی نرم‌افزار برونو در ریشه پروژه
 ├── environments/
@@ -35,7 +35,7 @@
    ```text
 https://github.com/HosseinKhashaypour85/movie-platform-backend-api-docs.git
 ```
-3. تمام ۲۰ پوشه و ۶۸ ریکوئست مستقیماً در سایدبار Bruno نمایش داده می‌شوند.
+3. تمام ۲۰ پوشه و ۸۶ ریکوئست مستقیماً در سایدبار Bruno نمایش داده می‌شوند.
 4. از گوشه بالا سمت راست، محیط **Local** را انتخاب کنید.
 
 ### روش دوم: باز کردن مستقیم پوشه پروژه
@@ -80,6 +80,9 @@ https://github.com/HosseinKhashaypour85/movie-platform-backend-api-docs.git
 - [۱۸. مدیریت کمپین‌های تبلیغاتی (Admin Ads)](#۱۸-مدیریت-کمپین‌های-تبلیغاتی-admin-ads) (3 اندپوینت)
 - [۱۹. ارسال اعلان همگانی (Admin Broadcast Notifications)](#۱۹-ارسال-اعلان-همگانی-admin-broadcast-notifications) (1 اندپوینت)
 - [۲۰. ورکر داخلی پردازش زیرنویس (Internal Subtitle Worker)](#۲۰-ورکر-داخلی-پردازش-زیرنویس-internal-subtitle-worker) (2 اندپوینت)
+- [۲۱. احراز هویت پیامکی با فراز اس ام اس (Faraz SMS OTP Auth)](#۲۱-احراز-هویت-پیامکی-با-فراز-اس-ام-اس-faraz-sms-otp-auth) (4 اندپوینت)
+- [۲۲. اتاق تماشای گروهی (Watch Party & WebSocket)](#۲۲-اتاق-تماشای-گروهی-watch-party--websocket) (10 اندپوینت)
+- [۲۳. مدیریت آرشیو ربات تلگرام (Admin Telegram Archive)](#۲۳-مدیریت-آرشیو-ربات-تلگرام-admin-telegram-archive) (4 اندپوینت)
 
 ---
 
@@ -2654,3 +2657,545 @@ curl -X POST "http://localhost:8080/internal/v1/worker/subtitle-jobs/1/complete"
 
 ---
 
+---
+
+## ۲۱. احراز هویت پیامکی با فراز اس ام اس (Faraz SMS OTP Auth)
+
+> **پیکربندی رسمی فراز اس ام اس (IPPanel Edge API):**
+> بک‌اند به صورت مستقیم از اندپوینت رسمی `POST https://edge.ippanel.com/v1/api/send` با هدر `Authorization: <FARAZSMS_API_KEY>` و `sending_type: "pattern"` استفاده می‌کند.
+> متغیرهای محیطی مورد نیاز: `FARAZSMS_API_KEY`, `FARAZSMS_LINE_NUMBER`, `FARAZSMS_OTP_PATTERN_CODE`, `FARAZSMS_OTP_PARAM_NAME` (پیش‌فرض: `verification_code`), `OTP_HASH_SECRET`.
+
+### 21.1. Send OTP (Faraz SMS)
+- **متد و آدرس:** `POST /api/v1/auth/otp/send`
+- **توضیحات:** ارسال کد تایید یکبارمصرف (OTP) از طریق وب‌سرویس پترن فراز اس ام اس (IPPanel Edge API) برای ورود، ثبت‌نام، تایید شماره موبایل یا بازیابی رمز عبور
+- **سطح دسترسی:** اندپوینت عمومی (دارای محدودیت ارسال ساعتی و زمان انتظار ارسال مجدد)
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "phone": "09123456789",
+  "purpose": "login"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "message": "otp sent",
+  "phone": "09123456789",
+  "purpose": "login",
+  "expires_in": 120,
+  "resend_after": 60
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/auth/otp/send" \
+  -H "Content-Type: application/json" \
+  -d '{"phone": "09123456789", "purpose": "login"}'
+```
+
+---
+
+### 21.2. Verify OTP & Login/Register (Faraz SMS)
+- **متد و آدرس:** `POST /api/v1/auth/otp/verify`
+- **توضیحات:** تایید کد OTP ارسال‌شده با فراز اس ام اس و ورود یا ثبت‌نام خودکار کاربر همراه با صدور JWT Access Token و Refresh Token
+- **سطح دسترسی:** اندپوینت عمومی
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "phone": "09123456789",
+  "code": "482910",
+  "purpose": "login",
+  "name": "حسین خشایارپور",
+  "email": "hossein@example.com"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refresh_token": "rft_9f8d7c6b5a4e3d2c1b0a...",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "is_new_user": true,
+  "user": {
+    "id": 12,
+    "name": "حسین خشایارپور",
+    "email": "hossein@example.com",
+    "phone": "09123456789",
+    "phone_verified_at": "2026-12-24T08:40:00Z",
+    "role": "user",
+    "is_active": true,
+    "created_at": "2026-12-24T08:40:00Z",
+    "updated_at": "2026-12-24T08:40:00Z"
+  }
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/auth/otp/verify" \
+  -H "Content-Type: application/json" \
+  -d '{"phone": "09123456789", "code": "482910", "purpose": "login", "name": "حسین خشایارپور", "email": "hossein@example.com"}'
+```
+
+---
+
+### 21.3. Reset Password with OTP (Faraz SMS)
+- **متد و آدرس:** `POST /api/v1/auth/otp/reset-password`
+- **توضیحات:** بازنشانی رمز عبور کاربر با استفاده از کد OTP فراز اس ام اس (purpose=reset_password) و ابطال تمام نشست‌های فعال قبلی
+- **سطح دسترسی:** اندپوینت عمومی
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "phone": "09123456789",
+  "code": "482910",
+  "new_password": "NewStrongPassword@2026!"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "message": "password updated successfully"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/auth/otp/reset-password" \
+  -H "Content-Type: application/json" \
+  -d '{"phone": "09123456789", "code": "482910", "new_password": "NewStrongPassword@2026!"}'
+```
+
+---
+
+### 21.4. Verify & Link Phone Number
+- **متد و آدرس:** `POST /api/v1/profile/verify-phone`
+- **توضیحات:** اتصال و تایید شماره موبایل به حساب کاربری فعلی با استفاده از کد OTP ارسال‌شده با purpose=verify_phone
+- **سطح دسترسی:** نیازمند توکن JWT کاربر
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "phone": "09123456789",
+  "code": "739104"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "phone": "09123456789",
+  "phone_verified_at": "2026-12-24T08:45:00Z"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/profile/verify-phone" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"phone": "09123456789", "code": "739104"}'
+```
+
+---
+
+## ۲۲. اتاق تماشای گروهی (Watch Party & WebSocket)
+
+### 22.1. Create Watch Party Room
+- **متد و آدرس:** `POST /api/v1/watch-rooms`
+- **توضیحات:** ایجاد اتاق تماشای گروهی (Watch Party) برای یک فیلم یا قسمت سریال و دریافت کد دعوت اختصاصی
+- **سطح دسترسی:** نیازمند توکن JWT کاربر
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "asset_id": 42,
+  "asset_kind": "movie",
+  "is_private": true,
+  "max_members": 10
+}
+```
+- **نمونه پاسخ سرور (Response 201):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "host_id": 12,
+  "asset_id": 42,
+  "asset_kind": "movie",
+  "invite_code": "A7K9P2QX",
+  "status": "open",
+  "is_private": true,
+  "max_members": 10,
+  "created_at": "2026-12-24T08:50:00Z",
+  "updated_at": "2026-12-24T08:50:00Z",
+  "expires_at": "2026-12-24T12:50:00Z"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"asset_id": 42, "asset_kind": "movie", "is_private": true, "max_members": 10}'
+```
+
+---
+
+### 22.2. Join Watch Party Room
+- **متد و آدرس:** `POST /api/v1/watch-rooms/join`
+- **توضیحات:** عضویت در اتاق تماشای گروهی با استفاده از کد دعوت ۸ کاراکتری
+- **سطح دسترسی:** نیازمند توکن JWT کاربر
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "invite_code": "A7K9P2QX"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "host_id": 12,
+  "asset_id": 42,
+  "asset_kind": "movie",
+  "invite_code": "A7K9P2QX",
+  "status": "open",
+  "is_private": true,
+  "max_members": 10,
+  "created_at": "2026-12-24T08:50:00Z",
+  "updated_at": "2026-12-24T08:52:00Z",
+  "expires_at": "2026-12-24T12:50:00Z"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms/join" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"invite_code": "A7K9P2QX"}'
+```
+
+---
+
+### 22.3. Get Watch Party Room Details
+- **متد و آدرس:** `GET /api/v1/watch-rooms/{id}`
+- **توضیحات:** دریافت جزئیات اتاق تماشای گروهی و وضعیت لحظه‌ای پخش (فقط برای اعضای اتاق)
+- **سطح دسترسی:** نیازمند توکن JWT عضو اتاق
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "host_id": 12,
+  "asset_id": 42,
+  "asset_kind": "movie",
+  "invite_code": "A7K9P2QX",
+  "status": "open",
+  "is_private": true,
+  "max_members": 10,
+  "created_at": "2026-12-24T08:50:00Z",
+  "updated_at": "2026-12-24T08:55:00Z",
+  "expires_at": "2026-12-24T12:50:00Z",
+  "state": {
+    "is_playing": true,
+    "position_seconds": 325,
+    "playback_rate": 1.0,
+    "updated_at": "2026-12-24T08:55:00Z",
+    "updated_by": 12
+  }
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X GET "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 22.4. List Watch Party Room Members
+- **متد و آدرس:** `GET /api/v1/watch-rooms/{id}/members`
+- **توضیحات:** دریافت لیست اعضای حاضر در اتاق تماشای گروهی
+- **سطح دسترسی:** نیازمند توکن JWT عضو اتاق
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "items": [
+    {
+      "id": 1,
+      "user_id": 12,
+      "user_name": "حسین خشایارپور",
+      "role": "host",
+      "joined_at": "2026-12-24T08:50:00Z",
+      "last_seen_at": "2026-12-24T08:55:00Z"
+    },
+    {
+      "id": 2,
+      "user_id": 19,
+      "user_name": "علی رضایی",
+      "role": "member",
+      "joined_at": "2026-12-24T08:52:00Z",
+      "last_seen_at": "2026-12-24T08:55:00Z"
+    }
+  ]
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X GET "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 22.5. Leave Watch Party Room
+- **متد و آدرس:** `POST /api/v1/watch-rooms/{id}/leave`
+- **توضیحات:** خروج کاربر از اتاق تماشای گروهی
+- **سطح دسترسی:** نیازمند توکن JWT عضو اتاق
+- **نمونه پاسخ سرور (Response 204):**
+*(پاسخ بدون بدنه — 204 No Content)*
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/leave" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 22.6. Invite Members to Watch Party
+- **متد و آدرس:** `POST /api/v1/watch-rooms/{id}/invite`
+- **توضیحات:** افزودن مستقیم کاربران به اتاق توسط میزبان (Host Only)
+- **سطح دسترسی:** نیازمند توکن JWT میزبان اتاق
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "user_ids": [
+    19,
+    25
+  ]
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "invited": 2
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/invite" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"user_ids": [19, 25]}'
+```
+
+---
+
+### 22.7. Kick Member from Watch Party
+- **متد و آدرس:** `POST /api/v1/watch-rooms/{id}/kick/{userID}`
+- **توضیحات:** اخراج یک عضو از اتاق توسط میزبان (Host Only)
+- **سطح دسترسی:** نیازمند توکن JWT میزبان اتاق
+- **نمونه پاسخ سرور (Response 204):**
+*(پاسخ بدون بدنه — 204 No Content)*
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/kick/19" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 22.8. Transfer Watch Party Host
+- **متد و آدرس:** `POST /api/v1/watch-rooms/{id}/transfer-host`
+- **توضیحات:** انتقال نقش میزبانی (Host) اتاق به یکی دیگر از اعضای اتاق
+- **سطح دسترسی:** نیازمند توکن JWT میزبان فعلی
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "user_id": 19
+}
+```
+- **نمونه پاسخ سرور (Response 204):**
+*(پاسخ بدون بدنه — 204 No Content)*
+- **دستور اجرا (cURL):**
+```bash
+curl -X POST "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/transfer-host" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": 19}'
+```
+
+---
+
+### 22.9. Close Watch Party Room
+- **متد و آدرس:** `DELETE /api/v1/watch-rooms/{id}`
+- **توضیحات:** بستن کامل اتاق تماشای گروهی توسط میزبان (Host Only)
+- **سطح دسترسی:** نیازمند توکن JWT میزبان اتاق
+- **نمونه پاسخ سرور (Response 204):**
+*(پاسخ بدون بدنه — 204 No Content)*
+- **دستور اجرا (cURL):**
+```bash
+curl -X DELETE "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 22.10. Watch Party WebSocket Stream
+- **متد و آدرس:** `GET /api/v1/watch-rooms/{id}/ws`
+- **توضیحات:** اتصال وب‌سوکت برای همگام‌سازی لحظه‌ای پخش (play/pause/seek)، چت و ری‌اکشن در اتاق. توکن JWT هم از طریق هدر Authorization و هم از طریق کوئری ?token= پشتیبانی می‌شود.
+- **سطح دسترسی:** Authorization: Bearer <token> یا کوئری ?token=<token>
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "type": "seek",
+  "payload": {
+    "position_seconds": 420
+  }
+}
+```
+- **نمونه پاسخ سرور (Response 101):**
+```json
+{
+  "type": "playback_updated",
+  "room_id": "550e8400-e29b-41d4-a716-446655440000",
+  "user_id": 12,
+  "timestamp": 1798102500,
+  "payload": {
+    "is_playing": true,
+    "position_seconds": 420,
+    "playback_rate": 1.0
+  }
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X GET "ws://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/ws?token={{token}}" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Upgrade: websocket" \
+  -H "Connection: Upgrade" \
+  -d '{"type": "seek", "payload": {"position_seconds": 420}}'
+```
+
+---
+
+## ۲۳. مدیریت آرشیو ربات تلگرام (Admin Telegram Archive)
+
+### 23.1. List Telegram Archive Submissions
+- **متد و آدرس:** `GET /api/v1/admin/telegram-archive/submissions`
+- **توضیحات:** مشاهده لیست فیلم‌ها و سریال‌های ارسال‌شده از طریق ربات تلگرام آرشیو با امکان فیلتر وضعیت و نوع محتوا (فقط ادمین)
+- **سطح دسترسی:** نیازمند توکن JWT با نقش admin
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "items": [
+    {
+      "id": 1,
+      "telegram_chat_id": 123456789,
+      "telegram_msg_id": 540,
+      "telegram_user_id": 123456789,
+      "kind": "movie",
+      "title": "Inception 2010",
+      "caption": "فیلم: Inception 2010",
+      "source_url": "",
+      "telegram_file_id": "BAACAgQAAxkBAAIB...",
+      "file_type": "video",
+      "status": "pending",
+      "admin_note": "",
+      "created_at": "2026-12-24T08:30:00Z",
+      "updated_at": "2026-12-24T08:30:00Z"
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X GET "http://localhost:8080/api/v1/admin/telegram-archive/submissions?status=pending&page=1&limit=20" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 23.2. Get Telegram Archive Submission
+- **متد و آدرس:** `GET /api/v1/admin/telegram-archive/submissions/{id}`
+- **توضیحات:** دریافت جزئیات یک رکورد ثبت‌شده توسط ربات تلگرام آرشیو (فقط ادمین)
+- **سطح دسترسی:** نیازمند توکن JWT با نقش admin
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "id": 1,
+  "telegram_chat_id": 123456789,
+  "telegram_msg_id": 540,
+  "telegram_user_id": 123456789,
+  "kind": "movie",
+  "title": "Inception 2010",
+  "caption": "فیلم: Inception 2010",
+  "source_url": "https://cdn.example.com/uploads/inception.mp4",
+  "telegram_file_id": "BAACAgQAAxkBAAIB...",
+  "file_type": "video",
+  "status": "pending",
+  "admin_note": "",
+  "created_at": "2026-12-24T08:30:00Z",
+  "updated_at": "2026-12-24T08:30:00Z"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X GET "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---
+
+### 23.3. Update Telegram Archive Submission
+- **متد و آدرس:** `PATCH /api/v1/admin/telegram-archive/submissions/{id}`
+- **توضیحات:** تایید، رد یا ویرایش مشخصات رکورد ثبت‌شده از ربات تلگرام آرشیو (فقط ادمین)
+- **سطح دسترسی:** نیازمند توکن JWT با نقش admin
+- **نمونه بدنه درخواست (Request JSON):**
+```json
+{
+  "status": "approved",
+  "kind": "movie",
+  "title": "Inception (2010)",
+  "source_url": "https://s3.example.com/raw/inception.mp4",
+  "admin_note": "تایید شد و آماده انتقال به صف ترنسکد"
+}
+```
+- **نمونه پاسخ سرور (Response 200):**
+```json
+{
+  "id": 1,
+  "telegram_chat_id": 123456789,
+  "telegram_msg_id": 540,
+  "telegram_user_id": 123456789,
+  "kind": "movie",
+  "title": "Inception (2010)",
+  "caption": "فیلم: Inception 2010",
+  "source_url": "https://s3.example.com/raw/inception.mp4",
+  "telegram_file_id": "BAACAgQAAxkBAAIB...",
+  "file_type": "video",
+  "status": "approved",
+  "admin_note": "تایید شد و آماده انتقال به صف ترنسکد",
+  "created_at": "2026-12-24T08:30:00Z",
+  "updated_at": "2026-12-24T09:00:00Z"
+}
+```
+- **دستور اجرا (cURL):**
+```bash
+curl -X PATCH "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1" \
+  -H "Authorization: Bearer {{token}}" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "approved", "kind": "movie", "title": "Inception (2010)", "source_url": "https://s3.example.com/raw/inception.mp4", "admin_note": "تایید شد و آماده انتقال به صف ترنسکد"}'
+```
+
+---
+
+### 23.4. Delete Telegram Archive Submission
+- **متد و آدرس:** `DELETE /api/v1/admin/telegram-archive/submissions/{id}`
+- **توضیحات:** حذف نرم (Soft Delete) یک رکورد از آرشیو تلگرام (فقط ادمین)
+- **سطح دسترسی:** نیازمند توکن JWT با نقش admin
+- **نمونه پاسخ سرور (Response 204):**
+*(پاسخ بدون بدنه — 204 No Content)*
+- **دستور اجرا (cURL):**
+```bash
+curl -X DELETE "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1" \
+  -H "Authorization: Bearer {{token}}"
+```
+
+---

@@ -1,0 +1,26 @@
+meta {
+  name: Verify & Link Phone Number
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/profile/verify-phone
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+{
+  "phone": "09123456789",
+  "code": "739104"
+}
+}

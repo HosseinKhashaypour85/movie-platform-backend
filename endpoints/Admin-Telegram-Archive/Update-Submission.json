@@ -1,0 +1,59 @@
+{
+  "name": "Update Telegram Archive Submission",
+  "category": "Admin-Telegram-Archive",
+  "method": "PATCH",
+  "path": "/api/v1/admin/telegram-archive/submissions/{id}",
+  "url": "http://localhost:8080/api/v1/admin/telegram-archive/submissions/1",
+  "description": "تایید، رد یا ویرایش مشخصات رکورد ثبت‌شده از ربات تلگرام آرشیو (فقط ادمین)",
+  "auth": {
+    "required": true,
+    "type": "Bearer (Admin)",
+    "description": "نیازمند توکن JWT با نقش admin"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}",
+    "Content-Type": "application/json"
+  },
+  "url_params": {
+    "id": "شناسه رکورد"
+  },
+  "query_params": {},
+  "request_body": {
+    "status": "approved",
+    "kind": "movie",
+    "title": "Inception (2010)",
+    "source_url": "https://s3.example.com/raw/inception.mp4",
+    "admin_note": "تایید شد و آماده انتقال به صف ترنسکد"
+  },
+  "request_fields": {
+    "status": "وضعیت جدید: pending | approved | rejected",
+    "kind": "نوع محتوا: movie | series | unknown",
+    "title": "عنوان اصلاح‌شده",
+    "source_url": "لینک فایل منبع پس از دانلود/انتقال",
+    "admin_note": "یادداشت ادمین"
+  },
+  "response_example": {
+    "status": 200,
+    "body": {
+      "id": 1,
+      "telegram_chat_id": 123456789,
+      "telegram_msg_id": 540,
+      "telegram_user_id": 123456789,
+      "kind": "movie",
+      "title": "Inception (2010)",
+      "caption": "فیلم: Inception 2010",
+      "source_url": "https://s3.example.com/raw/inception.mp4",
+      "telegram_file_id": "BAACAgQAAxkBAAIB...",
+      "file_type": "video",
+      "status": "approved",
+      "admin_note": "تایید شد و آماده انتقال به صف ترنسکد",
+      "created_at": "2026-12-24T08:30:00Z",
+      "updated_at": "2026-12-24T09:00:00Z"
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X PATCH \"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\" \\\n  -H \"Authorization: Bearer {{token}}\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"status\": \"approved\", \"kind\": \"movie\", \"title\": \"Inception (2010)\", \"source_url\": \"https://s3.example.com/raw/inception.mp4\", \"admin_note\": \"تایید شد و آماده انتقال به صف ترنسکد\"}'",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/admin/telegram-archive/submissions/1\", {\"method\": \"PATCH\", \"headers\": {\"Authorization\": \"Bearer {{token}}\", \"Content-Type\": \"application/json\"}, \"body\": \"{\\\"status\\\": \\\"approved\\\", \\\"kind\\\": \\\"movie\\\", \\\"title\\\": \\\"Inception (2010)\\\", \\\"source_url\\\": \\\"https://s3.example.com/raw/inception.mp4\\\", \\\"admin_note\\\": \\\"تایید شد و آماده انتقال به صف ترنسکد\\\"}\"}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Admin-Telegram-Archive/Update-Submission.bru"
+  }
+}

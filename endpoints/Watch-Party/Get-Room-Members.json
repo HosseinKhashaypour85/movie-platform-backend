@@ -1,0 +1,50 @@
+{
+  "name": "List Watch Party Room Members",
+  "category": "Watch-Party",
+  "method": "GET",
+  "path": "/api/v1/watch-rooms/{id}/members",
+  "url": "http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members",
+  "description": "دریافت لیست اعضای حاضر در اتاق تماشای گروهی",
+  "auth": {
+    "required": true,
+    "type": "Bearer",
+    "description": "نیازمند توکن JWT عضو اتاق"
+  },
+  "headers": {
+    "Authorization": "Bearer {{token}}"
+  },
+  "url_params": {
+    "id": "شناسه UUID اتاق"
+  },
+  "query_params": {},
+  "request_body": null,
+  "request_fields": {},
+  "response_example": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": 1,
+          "user_id": 12,
+          "user_name": "حسین خشایارپور",
+          "role": "host",
+          "joined_at": "2026-12-24T08:50:00Z",
+          "last_seen_at": "2026-12-24T08:55:00Z"
+        },
+        {
+          "id": 2,
+          "user_id": 19,
+          "user_name": "علی رضایی",
+          "role": "member",
+          "joined_at": "2026-12-24T08:52:00Z",
+          "last_seen_at": "2026-12-24T08:55:00Z"
+        }
+      ]
+    }
+  },
+  "how_to_run": {
+    "curl": "curl -X GET \"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members\" \\\n  -H \"Authorization: Bearer {{token}}\"",
+    "javascript_fetch": "fetch(\"http://localhost:8080/api/v1/watch-rooms/550e8400-e29b-41d4-a716-446655440000/members\", {\"method\": \"GET\", \"headers\": {\"Authorization\": \"Bearer {{token}}\"}}).then(r => r.json()).then(console.log);",
+    "bruno": "bruno/Watch-Party/Get-Room-Members.bru"
+  }
+}
