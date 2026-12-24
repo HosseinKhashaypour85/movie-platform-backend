@@ -163,6 +163,13 @@ func (s *Service) VerifyOTPAndLogin(
 	if err != nil {
 		return "", "", nil, false, err
 	}
+	if isNewUser {
+		go func(phoneNum, userName string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = s.OTP.SendAuthSuccess(ctx, phoneNum, userName)
+		}(normalizedPhone, u.Name)
+	}
 	return access, refresh, u, isNewUser, nil
 }
 

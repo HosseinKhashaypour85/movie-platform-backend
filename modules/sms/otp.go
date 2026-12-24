@@ -16,14 +16,16 @@ import (
 )
 
 type OTPConfig struct {
-	PatternCode     string
-	ParamName       string
-	HashSecret      string
-	Length          int
-	TTL             time.Duration
-	ResendCooldown  time.Duration
-	MaxAttempts     int
-	MaxSendsPerHour int
+	PatternCode          string
+	ParamName            string
+	AuthSuccessCode      string
+	AuthSuccessParamName string
+	HashSecret           string
+	Length               int
+	TTL                  time.Duration
+	ResendCooldown       time.Duration
+	MaxAttempts          int
+	MaxSendsPerHour      int
 }
 
 type OTPService struct {
@@ -45,6 +47,9 @@ func NewOTPService(
 	}
 	if strings.TrimSpace(cfg.ParamName) == "" {
 		cfg.ParamName = "verification_code"
+	}
+	if strings.TrimSpace(cfg.AuthSuccessParamName) == "" {
+		cfg.AuthSuccessParamName = "name"
 	}
 	if cfg.Length < 4 || cfg.Length > 8 {
 		cfg.Length = 6
@@ -71,6 +76,20 @@ func NewOTPService(
 
 func (s *OTPService) Config() OTPConfig {
 	return s.config
+}
+
+// SendAuthSuccess dispatches the configured post-signup welcome/success pattern SMS
+// (FARAZSMS_AUTH_SUCCESS_CODE) when configured.
+func (s *OTPService) SendAuthSuccess(ctx context.Context, phone, name string) error {
+	patternCode := strings.TrimSpace(s.config.AuthSuccessCode)
+	if patternCode == "" || s.sms == nil {
+		return nil
+	}
+	params := map[string]string{}
+	if paramName := strings.TrimSpace(s.config.AuthSuccessParamName); paramName != "" && strings.TrimSpace(name) != "" {
+		params[paramName] = strings.TrimSpace(name)
+	}
+	return s.sms.SendPattern(ctx, phone, patternCode, params, "auth_success")
 }
 
 func generateOTP(length int) (string, error) {
