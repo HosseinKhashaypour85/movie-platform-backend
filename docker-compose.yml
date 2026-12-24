@@ -18,6 +18,7 @@ services:
       start_period: 15s
 
   migrate:
+    image: movie-platform-backend:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -34,9 +35,7 @@ services:
     restart: "no"
 
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: movie-platform-backend:latest
     container_name: movie_platform_api
     restart: unless-stopped
     depends_on:
