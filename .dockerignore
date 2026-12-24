@@ -1,0 +1,15 @@
+.git
+.idea
+.vscode
+.env
+.env.*
+!.env.example
+bruno
+endpoints
+docs
+API_DOCS.md
+ARCHITECTURE_ASSESSMENT.md
+endpoints.json
+apis.yaml
+*.test
+coverage.out
