@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -20,13 +23,28 @@ type Bot struct {
 	client *http.Client
 }
 
+func newTelegramHTTPClient(timeout time.Duration) *http.Client {
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	if rawProxy := strings.TrimSpace(os.Getenv("LIVETV_PROXY_URL")); rawProxy != "" {
+		if proxyURL, err := url.Parse(rawProxy); err == nil {
+			transport.Proxy = http.ProxyURL(proxyURL)
+		}
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+	}
+}
+
 func NewBot(db *gorm.DB, cfg Config) *Bot {
 	return &Bot{
-		db:  db,
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 40 * time.Second,
-		},
+		db:     db,
+		cfg:    cfg,
+		client: newTelegramHTTPClient(40 * time.Second),
 	}
 }
 
@@ -37,28 +55,32 @@ type TelegramResponse[T any] struct {
 }
 
 type Update struct {
-	UpdateID int `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID    int      `json:"update_id"`
+	Message     *Message `json:"message"`
+	ChannelPost *Message `json:"channel_post"`
 }
 
 type Message struct {
 	MessageID int `json:"message_id"`
 
 	Chat struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		Title    string `json:"title"`
+		Username string `json:"username"`
+		Type     string `json:"type"`
 	} `json:"chat"`
 
 	From struct {
 		ID int64 `json:"id"`
 	} `json:"from"`
 
-	Text     string `json:"text"`
-	Caption  string `json:"caption"`
-	Video    *Video `json:"video"`
-	Document *Document `json:"document"`
-	Audio    *Audio `json:"audio"`
-	Animation *Video `json:"animation"`
-	Photo    []PhotoSize `json:"photo"`
+	Text      string      `json:"text"`
+	Caption   string      `json:"caption"`
+	Video     *Video      `json:"video"`
+	Document  *Document   `json:"document"`
+	Audio     *Audio      `json:"audio"`
+	Animation *Video      `json:"animation"`
+	Photo     []PhotoSize `json:"photo"`
 
 	ForwardOrigin json.RawMessage `json:"forward_origin"`
 }
@@ -152,7 +174,7 @@ func (b *Bot) Run(ctx context.Context) {
 		return
 	}
 
-	log.Println("Telegram archive bot started")
+	log.Println("Telegram archive bot started (supporting direct messages & registered channels)")
 
 	var offset int
 
@@ -166,7 +188,7 @@ func (b *Bot) Run(ctx context.Context) {
 		err := b.callAPI(ctx, "getUpdates", map[string]any{
 			"offset":          offset,
 			"timeout":         int(b.cfg.PollTimeout.Seconds()),
-			"allowed_updates": []string{"message"},
+			"allowed_updates": []string{"message", "channel_post"},
 		}, &updates)
 
 		if err != nil {
@@ -182,13 +204,66 @@ func (b *Bot) Run(ctx context.Context) {
 		for _, update := range updates {
 			offset = update.UpdateID + 1
 
-			if update.Message == nil {
+			if update.ChannelPost != nil {
+				b.handleChannelPost(ctx, update.ChannelPost)
 				continue
 			}
 
-			b.handleMessage(ctx, update.Message)
+			if update.Message != nil {
+				b.handleMessage(ctx, update.Message)
+			}
 		}
 	}
+}
+
+func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
+	var ch TelegramChannel
+	if err := b.db.Where("chat_id = ? AND is_active = ?", msg.Chat.ID, true).First(&ch).Error; err != nil {
+		// Ignore posts from unregistered or disabled channels.
+		return
+	}
+
+	fileID, fileType, fileName := extractFile(msg)
+	if fileID == "" {
+		return
+	}
+
+	caption := strings.TrimSpace(msg.Caption)
+	if caption == "" {
+		caption = strings.TrimSpace(msg.Text)
+	}
+
+	title, kind := ParseTitleAndKind(caption)
+	if fileName != "" && title == "بدون عنوان" {
+		title, kind = ParseTitleAndKind(fileName)
+	}
+
+	status := "pending"
+	if ch.AutoPublish {
+		status = "approved"
+	}
+
+	submission := Submission{
+		TelegramChatID: msg.Chat.ID,
+		TelegramMsgID:  msg.MessageID,
+		TelegramUserID: msg.From.ID,
+		Kind:           kind,
+		Title:          title,
+		Caption:        caption,
+		TelegramFileID: fileID,
+		FileType:       fileType,
+		Status:         status,
+	}
+
+	if err := b.db.Create(&submission).Error; err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			log.Printf("failed to save channel post submission: %v", err)
+		}
+		return
+	}
+
+	streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
+	_ = b.db.Model(&submission).Update("source_url", streamPath).Error
 }
 
 func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
@@ -204,12 +279,12 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	if text == "/start" || text == "/help" {
 		_ = b.sendMessage(ctx, chatID,
-			"ربات آرشیو فیلم و سریال\n\n"+
-				"فیلم را همراه کپشن ارسال یا فوروارد کنید.\n"+
+			"ربات آرشیو ابری فیلم و سریال\n\n"+
+				"فیلم را همراه کپشن ارسال یا داخل کانال ثبت‌شده فوروارد کنید.\n"+
 				"برای تعیین نوع محتوا:\n"+
 				"فیلم: نام فیلم\n"+
 				"سریال: نام سریال\n\n"+
-				"محتوا پس از ثبت به وضعیت pending می‌رود.",
+				"فایل‌ها بدون اشغال فضای سرور مستقیم از ابر تلگرام پخش می‌شوند.",
 		)
 		return
 	}
@@ -236,12 +311,12 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		TelegramChatID: chatID,
 		TelegramMsgID:  msg.MessageID,
 		TelegramUserID: userID,
-		Kind:            kind,
-		Title:           title,
-		Caption:         caption,
-		TelegramFileID:  fileID,
-		FileType:        fileType,
-		Status:          "pending",
+		Kind:           kind,
+		Title:          title,
+		Caption:        caption,
+		TelegramFileID: fileID,
+		FileType:       fileType,
+		Status:         "pending",
 	}
 
 	if err := b.db.Create(&submission).Error; err != nil {
@@ -253,6 +328,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		log.Printf("failed to save submission: %v", err)
 		_ = b.sendMessage(ctx, chatID, "خطا در ذخیره محتوا.")
 		return
+	}
+
+	if fileID != "" {
+		streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
+		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
 	}
 
 	_ = b.sendMessage(ctx, chatID,

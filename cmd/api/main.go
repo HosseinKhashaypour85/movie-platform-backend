@@ -77,6 +77,7 @@ func main() {
 			&watchparty.WatchRoom{},
 			&watchparty.WatchRoomMember{},
 			&watchparty.WatchRoomState{},
+			&telegramarchive.TelegramChannel{},
 			&telegramarchive.Submission{},
 		); err != nil {
 			logger.Error("migration failed", "error", err)
@@ -120,7 +121,7 @@ func main() {
 		os.Exit(1)
 	}
 	notificationHandler := notifications.NewHandler(db)
-	telegramArchiveHandler := telegramarchive.NewHandler(db)
+	telegramArchiveHandler := telegramarchive.NewHandler(db, telegramCfg)
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
 	if err != nil {
 		logger.Error("live tv proxy configuration failed", "error", err)
@@ -175,6 +176,7 @@ func main() {
 		media.RegisterPublicRoutes(r, mediaHandler)
 		engagement.RegisterPublicRoutes(r, engagementHandler)
 		livetv.RegisterPublicRoutes(r, liveTvHandler)
+		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
 
 		r.Group(func(protected chi.Router) {
 			protected.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))

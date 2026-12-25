@@ -3,10 +3,12 @@ package telegramarchive
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -15,12 +17,155 @@ import (
 )
 
 type Handler struct {
-	db *gorm.DB
+	db           *gorm.DB
+	cfg          Config
+	apiClient    *http.Client
+	streamClient *http.Client
 }
 
-func NewHandler(db *gorm.DB) *Handler {
-	return &Handler{db: db}
+func NewHandler(db *gorm.DB, cfg ...Config) *Handler {
+	var c Config
+	if len(cfg) > 0 {
+		c = cfg[0]
+	} else {
+		c, _ = LoadConfig()
+	}
+	return &Handler{
+		db:           db,
+		cfg:          c,
+		apiClient:    newTelegramHTTPClient(20 * time.Second),
+		streamClient: newTelegramHTTPClient(0), // no total timeout for streaming
+	}
 }
+
+// --- Admin Channel Management ---
+
+func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
+	var items []TelegramChannel
+	if err := h.db.Order("created_at DESC").Find(&items).Error; err != nil {
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	httpx.JSON(w, 200, map[string]any{"items": items, "total": len(items)})
+}
+
+type createChannelRequest struct {
+	ChatID      int64  `json:"chat_id"`
+	Username    string `json:"username"`
+	Title       string `json:"title"`
+	AutoPublish *bool  `json:"auto_publish"`
+}
+
+func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
+	var in createChannelRequest
+	if err := decodeJSON(r, &in); err != nil {
+		httpx.Error(w, 400, "invalid_json", "invalid request body")
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Username = strings.TrimSpace(in.Username)
+	if in.ChatID == 0 || len(in.Title) < 2 || len(in.Title) > 200 {
+		httpx.Error(w, 400, "invalid_input", "chat_id and title (2-200 chars) are required")
+		return
+	}
+
+	autoPublish := true
+	if in.AutoPublish != nil {
+		autoPublish = *in.AutoPublish
+	}
+
+	ch := TelegramChannel{
+		ChatID:      in.ChatID,
+		Username:    in.Username,
+		Title:       in.Title,
+		AutoPublish: autoPublish,
+		IsActive:    true,
+	}
+	if err := h.db.Create(&ch).Error; err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			httpx.Error(w, 409, "channel_conflict", "channel with this chat_id already exists")
+			return
+		}
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	httpx.JSON(w, 201, ch)
+}
+
+type updateChannelRequest struct {
+	Title       *string `json:"title"`
+	Username    *string `json:"username"`
+	AutoPublish *bool   `json:"auto_publish"`
+	IsActive    *bool   `json:"is_active"`
+}
+
+func (h *Handler) UpdateChannel(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUintID(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	var in updateChannelRequest
+	if err := decodeJSON(r, &in); err != nil {
+		httpx.Error(w, 400, "invalid_json", "invalid request body")
+		return
+	}
+	updates := map[string]any{}
+	if in.Title != nil {
+		t := strings.TrimSpace(*in.Title)
+		if len(t) < 2 || len(t) > 200 {
+			httpx.Error(w, 400, "invalid_title", "title must be 2-200 characters")
+			return
+		}
+		updates["title"] = t
+	}
+	if in.Username != nil {
+		updates["username"] = strings.TrimSpace(*in.Username)
+	}
+	if in.AutoPublish != nil {
+		updates["auto_publish"] = *in.AutoPublish
+	}
+	if in.IsActive != nil {
+		updates["is_active"] = *in.IsActive
+	}
+	if len(updates) == 0 {
+		httpx.Error(w, 400, "invalid_input", "no updatable fields supplied")
+		return
+	}
+	var ch TelegramChannel
+	if err := h.db.First(&ch, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			httpx.Error(w, 404, "not_found", "channel not found")
+			return
+		}
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	if err := h.db.Model(&ch).Updates(updates).Error; err != nil {
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	_ = h.db.First(&ch, id)
+	httpx.JSON(w, 200, ch)
+}
+
+func (h *Handler) DeleteChannel(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUintID(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	res := h.db.Delete(&TelegramChannel{}, id)
+	if res.Error != nil {
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	if res.RowsAffected == 0 {
+		httpx.Error(w, 404, "not_found", "channel not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Admin Submissions Management ---
 
 func (h *Handler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -156,10 +301,7 @@ func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	if err := h.db.First(&item, id).Error; err != nil {
-		httpx.Error(w, 500, "internal_error", "internal server error")
-		return
-	}
+	_ = h.db.First(&item, id)
 	httpx.JSON(w, 200, item)
 }
 
@@ -180,9 +322,125 @@ func (h *Handler) DeleteSubmission(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// --- Public Telegram Cloud Catalog & Zero-Storage Stream Proxy ---
+
+func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
+	var items []Submission
+	if err := h.db.Where("status = ? AND telegram_file_id <> ''", "approved").
+		Order("created_at DESC").
+		Limit(100).
+		Find(&items).Error; err != nil {
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+
+	for i := range items {
+		if items[i].SourceURL == "" {
+			items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
+		}
+	}
+	httpx.JSON(w, 200, map[string]any{"items": items, "total": len(items)})
+}
+
+// StreamTelegramFile resolves the fresh file_path from Telegram Bot API getFile
+// and streams bytes directly from Telegram Cloud with HTTP Range support (0 disk usage).
+func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(h.cfg.Token) == "" {
+		httpx.Error(w, 503, "telegram_not_configured", "Telegram archive bot token is not configured")
+		return
+	}
+	id, ok := parseUintID(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+
+	var item Submission
+	if err := h.db.First(&item, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			httpx.Error(w, 404, "not_found", "media not found")
+			return
+		}
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	if item.TelegramFileID == "" {
+		httpx.Error(w, 404, "no_telegram_file", "submission has no telegram file_id")
+		return
+	}
+
+	getFileURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", h.cfg.APIBaseURL, h.cfg.Token, item.TelegramFileID)
+	metaReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, getFileURL, nil)
+	if err != nil {
+		httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
+		return
+	}
+	metaResp, err := h.apiClient.Do(metaReq)
+	if err != nil {
+		httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
+		return
+	}
+	defer metaResp.Body.Close()
+
+	var tgFile struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			FilePath string `json:"file_path"`
+			FileSize int64  `json:"file_size"`
+		} `json:"result"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(metaResp.Body).Decode(&tgFile); err != nil || !tgFile.OK || tgFile.Result.FilePath == "" {
+		httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
+		return
+	}
+
+	fileURL := fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, tgFile.Result.FilePath)
+	streamReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, fileURL, nil)
+	if err != nil {
+		httpx.Error(w, 500, "internal_error", "failed to create telegram stream request")
+		return
+	}
+	if rng := r.Header.Get("Range"); rng != "" {
+		streamReq.Header.Set("Range", rng)
+	}
+
+	streamResp, err := h.streamClient.Do(streamReq)
+	if err != nil {
+		httpx.Error(w, 502, "telegram_stream_failed", "failed to stream media from Telegram cloud")
+		return
+	}
+	defer streamResp.Body.Close()
+
+	ct := streamResp.Header.Get("Content-Type")
+	if ct == "" || ct == "application/octet-stream" {
+		ct = "video/mp4"
+	}
+	w.Header().Set("Content-Type", ct)
+	if cl := streamResp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	if cr := streamResp.Header.Get("Content-Range"); cr != "" {
+		w.Header().Set("Content-Range", cr)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(streamResp.StatusCode)
+	_, _ = io.Copy(w, streamResp.Body)
+}
+
+func RegisterPublicRoutes(r chi.Router, h *Handler) {
+	r.Get("/telegram/catalog", h.ListPublishedCloudCatalog)
+	r.Get("/telegram/stream/{id}", h.StreamTelegramFile)
+}
+
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
 	r.Group(func(admin chi.Router) {
 		admin.Use(middleware.RequireRole("admin"))
+		admin.Get("/admin/telegram-archive/channels", h.ListChannels)
+		admin.Post("/admin/telegram-archive/channels", h.CreateChannel)
+		admin.Patch("/admin/telegram-archive/channels/{id}", h.UpdateChannel)
+		admin.Delete("/admin/telegram-archive/channels/{id}", h.DeleteChannel)
+
 		admin.Get("/admin/telegram-archive/submissions", h.ListSubmissions)
 		admin.Get("/admin/telegram-archive/submissions/{id}", h.GetSubmission)
 		admin.Patch("/admin/telegram-archive/submissions/{id}", h.UpdateSubmission)
@@ -197,7 +455,7 @@ func validSubmissionStatus(s string) bool {
 func parseUintID(w http.ResponseWriter, raw string) (uint, bool) {
 	v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
 	if err != nil || v == 0 {
-		httpx.Error(w, 400, "invalid_id", "invalid submission id")
+		httpx.Error(w, 400, "invalid_id", "invalid id")
 		return 0, false
 	}
 	return uint(v), true
