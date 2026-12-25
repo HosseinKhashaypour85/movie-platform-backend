@@ -19,6 +19,7 @@ import (
 	"movie-platform/modules/auth"
 	"movie-platform/modules/catalog"
 	"movie-platform/modules/engagement"
+	"movie-platform/modules/livetv"
 	"movie-platform/modules/media"
 	"movie-platform/modules/notifications"
 	"movie-platform/modules/sms"
@@ -120,6 +121,14 @@ func main() {
 	}
 	notificationHandler := notifications.NewHandler(db)
 	telegramArchiveHandler := telegramarchive.NewHandler(db)
+	liveTvHandler, err := livetv.NewHandlerFromEnv()
+	if err != nil {
+		logger.Error("live tv proxy configuration failed", "error", err)
+		os.Exit(1)
+	}
+	if liveTvHandler.ProxyEnabled() {
+		logger.Info("live tv xray proxy enabled")
+	}
 
 	wpConfig := watchparty.LoadConfig()
 	wpBroadcaster := watchparty.NewInMemoryBroadcaster()
@@ -165,6 +174,7 @@ func main() {
 		ads.RegisterPublicRoutes(r, adsHandler)
 		media.RegisterPublicRoutes(r, mediaHandler)
 		engagement.RegisterPublicRoutes(r, engagementHandler)
+		livetv.RegisterPublicRoutes(r, liveTvHandler)
 
 		r.Group(func(protected chi.Router) {
 			protected.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
@@ -201,7 +211,7 @@ func main() {
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}

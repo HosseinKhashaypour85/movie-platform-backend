@@ -35,6 +35,14 @@ services:
     command: ["/app/migrate"]
     restart: "no"
 
+  xray:
+    image: ghcr.io/xtls/xray-core:latest
+    container_name: movie_platform_xray
+    restart: unless-stopped
+    volumes:
+      - ./xray/config.json:/etc/xray/config.json:ro
+    command: ["run", "-c", "/etc/xray/config.json"]
+
   api:
     image: movie-platform-backend:latest
     container_name: movie_platform_api
@@ -44,6 +52,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      xray:
+        condition: service_started
     env_file:
       - .env
     environment:
@@ -51,6 +61,7 @@ services:
       DB_PORT: "3306"
       DB_TLS: ${DB_TLS:-skip-verify}
       APP_PORT: "8080"
+      LIVETV_PROXY_URL: http://xray:10809
     ports:
       - "${APP_PORT:-8080}:8080"
     healthcheck:

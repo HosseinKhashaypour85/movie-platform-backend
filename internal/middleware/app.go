@@ -68,7 +68,8 @@ func Timeout(d time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		timeoutHandler := http.TimeoutHandler(next, d, `{"error":{"code":"timeout","message":"request timed out"}}`)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/live-tv/") {
 				next.ServeHTTP(w, r)
 				return
 			}
