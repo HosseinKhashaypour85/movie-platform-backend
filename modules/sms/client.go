@@ -3,18 +3,19 @@ package sms
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
 
-const DefaultFarazSMSBaseURL = "https://edge.ippanel.com/v1"
+const DefaultFarazSMSBaseURL = "https://api.iranpayamak.com"
 
-// FarazSMSConfig holds settings for the official Faraz SMS / IPPanel Edge REST API.
+// FarazSMSConfig holds settings for the Faraz SMS / IranPayamak Pattern REST API.
 type FarazSMSConfig struct {
 	APIKey     string
 	BaseURL    string
@@ -22,41 +23,40 @@ type FarazSMSConfig struct {
 	HTTPClient *http.Client
 }
 
-// FarazSMSClient calls the Faraz SMS (IPPanel Edge) REST API:
-// POST https://edge.ippanel.com/v1/api/send
+// FarazSMSClient calls POST https://api.iranpayamak.com/ws/v1/sms/pattern
 type FarazSMSClient struct {
 	config     FarazSMSConfig
 	httpClient *http.Client
 }
 
-// PatternRequest matches the Faraz SMS Edge API pattern-sending payload.
+// PatternRequest matches the Faraz SMS / IranPayamak pattern-sending payload.
 type PatternRequest struct {
-	SendingType string            `json:"sending_type"`
-	FromNumber  string            `json:"from_number"`
-	Code        string            `json:"code"`
-	Recipients  []string          `json:"recipients"`
-	Params      map[string]string `json:"params"`
+	Code         string            `json:"code"`
+	Attributes   map[string]string `json:"attributes"`
+	Recipient    string            `json:"recipient"`
+	LineNumber   string            `json:"line_number"`
+	NumberFormat string            `json:"number_format"`
 }
 
-// FarazSMSResponse matches the Faraz SMS Edge API JSON response structure.
+// FarazSMSResponse matches the Faraz SMS / IranPayamak JSON response structure.
 type FarazSMSResponse struct {
-	Data struct {
-		MessageOutboxIDs []int64 `json:"message_outbox_ids"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	Data    struct {
+		ID        string `json:"id"`
+		MessageID string `json:"message_id"`
 	} `json:"data"`
-	Meta struct {
-		Status            bool     `json:"status"`
-		Message           string   `json:"message"`
-		MessageParameters []string `json:"message_parameters"`
-		MessageCode       string   `json:"message_code"`
-	} `json:"meta"`
 }
 
-// PrimaryMessageID returns the first message outbox ID as a string, if present.
+// PrimaryMessageID returns the provider message identifier if present.
 func (r *FarazSMSResponse) PrimaryMessageID() string {
-	if r == nil || len(r.Data.MessageOutboxIDs) == 0 {
+	if r == nil {
 		return ""
 	}
-	return strconv.FormatInt(r.Data.MessageOutboxIDs[0], 10)
+	if r.Data.ID != "" {
+		return r.Data.ID
+	}
+	return r.Data.MessageID
 }
 
 func NewFarazSMSClient(cfg FarazSMSConfig) (*FarazSMSClient, error) {
@@ -75,7 +75,7 @@ func NewFarazSMSClient(cfg FarazSMSConfig) (*FarazSMSClient, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
 
 	return &FarazSMSClient{
@@ -84,29 +84,39 @@ func NewFarazSMSClient(cfg FarazSMSConfig) (*FarazSMSClient, error) {
 	}, nil
 }
 
-// SendPattern dispatches an instant pattern/OTP SMS through Faraz SMS Edge API.
+func newIdempotencyKey() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// SendPattern dispatches a pattern SMS through https://api.iranpayamak.com/ws/v1/sms/pattern.
 func (c *FarazSMSClient) SendPattern(
 	ctx context.Context,
 	patternCode string,
 	recipient string,
-	params map[string]string,
+	attributes map[string]string,
 ) (*FarazSMSResponse, error) {
 	patternCode = strings.TrimSpace(patternCode)
 	if patternCode == "" {
 		return nil, fmt.Errorf("pattern code is required")
 	}
 
-	e164Recipient, err := ToE164(recipient)
+	localRecipient, err := NormalizePhone(recipient)
 	if err != nil {
 		return nil, err
 	}
 
+	if attributes == nil {
+		attributes = map[string]string{}
+	}
+
 	payload := PatternRequest{
-		SendingType: "pattern",
-		FromNumber:  c.config.LineNumber,
-		Code:        patternCode,
-		Recipients:  []string{e164Recipient},
-		Params:      params,
+		Code:         patternCode,
+		Attributes:   attributes,
+		Recipient:    localRecipient,
+		LineNumber:   c.config.LineNumber,
+		NumberFormat: "english",
 	}
 
 	body, err := json.Marshal(payload)
@@ -114,7 +124,7 @@ func (c *FarazSMSClient) SendPattern(
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	url := c.config.BaseURL + "/api/send"
+	url := c.config.BaseURL + "/ws/v1/sms/pattern"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -122,35 +132,32 @@ func (c *FarazSMSClient) SendPattern(
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", c.config.APIKey)
+	req.Header.Set("Api-Key", c.config.APIKey)
+	req.Header.Set("Idempotency-Key", newIdempotencyKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("farazsms request failed: %w", err)
+		return nil, fmt.Errorf("%w: farazsms request failed: %v", ErrSMSProvider, err)
 	}
 	defer resp.Body.Close()
 
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, fmt.Errorf("%w: read response: %v", ErrSMSProvider, err)
 	}
 
 	var result FarazSMSResponse
 	_ = json.Unmarshal(responseBody, &result)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if result.Meta.Message != "" {
-			return nil, fmt.Errorf("farazsms returned status %d (%s): %s", resp.StatusCode, result.Meta.MessageCode, result.Meta.Message)
+		msg := strings.TrimSpace(result.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(string(responseBody))
 		}
-		return nil, fmt.Errorf("farazsms returned status %d", resp.StatusCode)
-	}
-
-	if err := json.Unmarshal(responseBody, &result); err != nil {
-		return nil, fmt.Errorf("decode farazsms response: %w", err)
-	}
-
-	if !result.Meta.Status {
-		return nil, fmt.Errorf("farazsms rejected request (%s): %s", result.Meta.MessageCode, result.Meta.Message)
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return nil, fmt.Errorf("%w: farazsms returned status %d: %s", ErrSMSProvider, resp.StatusCode, msg)
 	}
 
 	return &result, nil

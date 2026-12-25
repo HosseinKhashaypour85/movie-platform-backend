@@ -264,6 +264,8 @@ func writeOTPError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrSMSNotConfigured):
 		httpx.Error(w, 503, "sms_not_configured", "SMS authentication service is not configured")
+	case errors.Is(err, sms.ErrSMSProvider):
+		httpx.Error(w, 502, "sms_provider_error", "SMS provider is temporarily unavailable, please try again")
 	case errors.Is(err, sms.ErrInvalidPhone):
 		httpx.Error(w, 400, "invalid_phone", "phone number must be a valid Iranian mobile number")
 	case errors.Is(err, sms.ErrCooldown):

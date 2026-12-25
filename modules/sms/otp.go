@@ -46,7 +46,7 @@ func NewOTPService(
 		return nil, fmt.Errorf("OTP pattern code is required")
 	}
 	if strings.TrimSpace(cfg.ParamName) == "" {
-		cfg.ParamName = "verification_code"
+		cfg.ParamName = "code"
 	}
 	if strings.TrimSpace(cfg.AuthSuccessParamName) == "" {
 		cfg.AuthSuccessParamName = "name"
@@ -171,6 +171,8 @@ func (s *OTPService) Send(
 		"otp",
 	)
 	if err != nil {
+		// Remove unsent OTP so the user is not blocked by resend cooldown.
+		_ = s.repository.db.Delete(otp).Error
 		return err
 	}
 

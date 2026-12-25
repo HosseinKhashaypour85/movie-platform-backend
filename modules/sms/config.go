@@ -50,7 +50,7 @@ func LoadOTPServiceFromEnv(db *gorm.DB, fallbackHashSecret string) (*OTPService,
 
 	otpSvc, err := NewOTPService(smsSvc, repo, OTPConfig{
 		PatternCode:          otpPattern,
-		ParamName:            envString("FARAZSMS_OTP_PARAM_NAME", "verification_code"),
+		ParamName:            envString("FARAZSMS_OTP_PARAM_NAME", "code"),
 		AuthSuccessCode:      strings.TrimSpace(os.Getenv("FARAZSMS_AUTH_SUCCESS_CODE")),
 		AuthSuccessParamName: envString("FARAZSMS_AUTH_SUCCESS_PARAM_NAME", "name"),
 		HashSecret:           hashSecret,

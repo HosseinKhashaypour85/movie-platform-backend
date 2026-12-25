@@ -10,4 +10,5 @@ var (
 	ErrCooldown        = errors.New("otp resend cooldown active")
 	ErrRateLimit       = errors.New("otp rate limit exceeded")
 	ErrOTPNotFound     = errors.New("otp not found")
+	ErrSMSProvider     = errors.New("sms provider error")
 )
