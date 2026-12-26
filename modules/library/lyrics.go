@@ -125,7 +125,6 @@ func fetchLyricsFromURL(ctx context.Context, rawURL string) string {
 		return extractLyricsFromHTML(string(body)), true
 	}
 
-	// Try via Xray proxy first (handles international sites like Genius/Musixmatch), then direct (handles Iranian sites).
 	if lyr, ok := tryFetch(true); ok && lyr != "" {
 		return lyr
 	}
@@ -135,17 +134,113 @@ func fetchLyricsFromURL(ctx context.Context, rawURL string) string {
 	return ""
 }
 
+// fetchSyncedLRCFromLRCLib queries lrclib.net for timestamped [mm:ss.xx] LRC lyrics by title & artist.
+func fetchSyncedLRCFromLRCLib(ctx context.Context, title, artist string) (lyrics string, synced bool) {
+	title = strings.TrimSpace(title)
+	artist = strings.TrimSpace(artist)
+	if title == "" {
+		return "", false
+	}
+
+	q := url.Values{}
+	q.Set("track_name", title)
+	if artist != "" {
+		q.Set("artist_name", artist)
+	}
+	endpoint := "https://lrclib.net/api/search?" + q.Encode()
+
+	trySearch := func(useProxy bool) (string, bool, bool) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return "", false, false
+		}
+		req.Header.Set("User-Agent", "GatePlay/1.0 (https://gateplay.ir)")
+		resp, err := newLyricsHTTPClient(useProxy).Do(req)
+		if err != nil {
+			return "", false, false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", false, false
+		}
+		var rows []struct {
+			SyncedLyrics string `json:"syncedLyrics"`
+			PlainLyrics  string `json:"plainLyrics"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rows); err != nil {
+			return "", false, false
+		}
+		for _, r := range rows {
+			if strings.TrimSpace(r.SyncedLyrics) != "" {
+				return strings.TrimSpace(r.SyncedLyrics), true, true
+			}
+		}
+		for _, r := range rows {
+			if strings.TrimSpace(r.PlainLyrics) != "" {
+				return strings.TrimSpace(r.PlainLyrics), false, true
+			}
+		}
+		return "", false, true
+	}
+
+	if lyr, isSynced, ok := trySearch(true); ok && lyr != "" {
+		return lyr, isSynced
+	}
+	if lyr, isSynced, ok := trySearch(false); ok && lyr != "" {
+		return lyr, isSynced
+	}
+	return "", false
+}
+
 func (h *Handler) FetchLyrics(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.URL) == "" {
-		httpx.Error(w, http.StatusBadRequest, "invalid_input", "لینک سایت مرجع لیریک الزامی است")
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_json", "invalid request body")
 		return
 	}
-	lyrics := fetchLyricsFromURL(r.Context(), in.URL)
+
+	// 1. Prefer millisecond-synced LRC from LRCLIB when title is supplied and no explicit URL overrides it (or as primary sync).
+	if strings.TrimSpace(in.Title) != "" && strings.TrimSpace(in.URL) == "" {
+		if lyr, synced := fetchSyncedLRCFromLRCLib(r.Context(), in.Title, in.Artist); lyr != "" {
+			httpx.JSON(w, http.StatusOK, map[string]any{
+				"found":  true,
+				"synced": synced,
+				"lyrics": lyr,
+			})
+			return
+		}
+	}
+
+	// 2. If explicit reference URL is provided, extract from it (and if empty, fall back to LRCLIB).
+	if strings.TrimSpace(in.URL) != "" {
+		if lyr := fetchLyricsFromURL(r.Context(), in.URL); lyr != "" {
+			httpx.JSON(w, http.StatusOK, map[string]any{
+				"found":  true,
+				"synced": strings.Contains(lyr, "[0"),
+				"lyrics": lyr,
+			})
+			return
+		}
+	}
+
+	if strings.TrimSpace(in.Title) != "" {
+		if lyr, synced := fetchSyncedLRCFromLRCLib(r.Context(), in.Title, in.Artist); lyr != "" {
+			httpx.JSON(w, http.StatusOK, map[string]any{
+				"found":  true,
+				"synced": synced,
+				"lyrics": lyr,
+			})
+			return
+		}
+	}
+
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"found":  lyrics != "",
-		"lyrics": lyrics,
+		"found":  false,
+		"synced": false,
+		"lyrics": "",
 	})
 }

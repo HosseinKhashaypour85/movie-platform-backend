@@ -308,6 +308,11 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 	if lyricsText == "" && strings.TrimSpace(in.LyricsSourceURL) != "" {
 		lyricsText = fetchLyricsFromURL(r.Context(), in.LyricsSourceURL)
 	}
+	if lyricsText == "" {
+		if syncedLyr, _ := fetchSyncedLRCFromLRCLib(r.Context(), in.Title, in.Artist); syncedLyr != "" {
+			lyricsText = syncedLyr
+		}
+	}
 	row := MusicTrack{
 		Title:       in.Title,
 		Artist:      in.Artist,
