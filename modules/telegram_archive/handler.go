@@ -420,6 +420,17 @@ func (h *Handler) DeleteSubmission(w http.ResponseWriter, r *http.Request) {
 
 // --- Public Telegram Cloud Catalog & Zero-Storage Stream Proxy ---
 
+func resolvePosterFromNote(note string) string {
+	s := strings.TrimSpace(note)
+	if strings.HasPrefix(s, "/api/v1/uploads/") {
+		return s
+	}
+	if (strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")) && !strings.HasPrefix(s, "https://t.me/") {
+		return s
+	}
+	return ""
+}
+
 func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
 	var items []Submission
 	if err := h.db.Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
@@ -432,8 +443,28 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 
 	for i := range items {
 		items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
+		items[i].PosterURL = resolvePosterFromNote(items[i].AdminNote)
 	}
 	httpx.JSON(w, 200, map[string]any{"items": items, "total": len(items)})
+}
+
+func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUintID(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	var item Submission
+	if err := h.db.Where("id = ? AND status = ?", id, "approved").First(&item).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			httpx.Error(w, 404, "not_found", "media not found")
+			return
+		}
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	item.SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", item.ID)
+	item.PosterURL = resolvePosterFromNote(item.AdminNote)
+	httpx.JSON(w, 200, item)
 }
 
 // StreamTelegramFile streams video bytes directly from Telegram Cloud (via Bot API getFile
@@ -582,6 +613,7 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 
 func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/telegram/catalog", h.ListPublishedCloudCatalog)
+	r.Get("/telegram/catalog/{id}", h.GetPublishedCloudItem)
 	r.Get("/telegram/stream/{id}", h.StreamTelegramFile)
 }
 

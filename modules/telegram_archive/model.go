@@ -34,6 +34,7 @@ type Submission struct {
 	FileType       string         `gorm:"size:50" json:"file_type"`
 	Status         string         `gorm:"size:20;default:pending;index" json:"status"`
 	AdminNote      string         `gorm:"type:text" json:"admin_note"`
+	PosterURL      string         `gorm:"-" json:"poster_url,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
