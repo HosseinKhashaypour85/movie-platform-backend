@@ -147,7 +147,7 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if source == "gem" {
-		body = buildGemM3UFromFaTvJSON(body)
+		body = h.buildLiveGemM3U(r.Context(), body)
 	}
 
 	h.cacheMu.Lock()
@@ -163,7 +163,7 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-func buildGemM3UFromFaTvJSON(raw []byte) []byte {
+func (h *Handler) buildLiveGemM3U(ctx context.Context, raw []byte) []byte {
 	var parsed struct {
 		Channels []struct {
 			ID         int    `json:"channel_id"`
@@ -178,8 +178,16 @@ func buildGemM3UFromFaTvJSON(raw []byte) []byte {
 		return []byte("#EXTM3U\n")
 	}
 
-	var buf bytes.Buffer
-	buf.WriteString("#EXTM3U\n")
+	type candidate struct {
+		id    int
+		title string
+		image string
+		group string
+		url   string
+		alive bool
+	}
+
+	var list []candidate
 	for _, ch := range parsed.Channels {
 		u := strings.TrimSpace(ch.URL)
 		if u == "" || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
@@ -223,8 +231,51 @@ func buildGemM3UFromFaTvJSON(raw []byte) []byte {
 			title = "GEM TV"
 		}
 
+		list = append(list, candidate{
+			id:    ch.ID,
+			title: title,
+			image: strings.TrimSpace(ch.Image),
+			group: group,
+			url:   u,
+		})
+	}
+
+	// Probe all candidate GEM streams concurrently so only live playable streams are returned.
+	var wg sync.WaitGroup
+	for i := range list {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, list[idx].url, nil)
+			if err != nil {
+				return
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+			resp, err := h.playlistClient.Do(req)
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				head, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+				if bytes.Contains(head, []byte("#EXTM3U")) {
+					list[idx].alive = true
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	var buf bytes.Buffer
+	buf.WriteString("#EXTM3U\n")
+	for _, c := range list {
+		if !c.alive {
+			continue
+		}
 		fmt.Fprintf(&buf, "#EXTINF:-1 tvg-id=\"gem-%d\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s\n",
-			ch.ID, strings.TrimSpace(ch.Image), group, title, u)
+			c.id, c.image, c.group, c.title, c.url)
 	}
 	return buf.Bytes()
 }
