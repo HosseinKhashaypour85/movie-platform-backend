@@ -458,8 +458,11 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	}
 
 	seenSeries := make(map[string]bool)
+	seenMovies := make(map[string]bool)
 	out := make([]catalogEntry, 0, len(items))
 	for _, it := range items {
+		it.Title = stripForeignLinks(it.Title)
+		it.Caption = stripForeignLinks(it.Caption)
 		if it.Kind == "series" && strings.TrimSpace(it.SeriesKey) != "" {
 			if seenSeries[it.SeriesKey] {
 				continue
@@ -480,9 +483,17 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			if rep.PosterURL == "" {
 				rep.PosterURL = bestPoster
 			}
-			rep.Title = it.SeriesKey
+			rep.Title = stripForeignLinks(it.SeriesKey)
+			rep.Caption = stripForeignLinks(rep.Caption)
 			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(eps)})
 			continue
+		}
+		normMovie := strings.ToLower(strings.TrimSpace(it.Title))
+		if normMovie != "" {
+			if seenMovies[normMovie] {
+				continue
+			}
+			seenMovies[normMovie] = true
 		}
 		out = append(out, catalogEntry{Submission: it})
 	}
@@ -506,6 +517,8 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 	}
 	item.SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", item.ID)
 	item.PosterURL = resolvePosterFromNote(item.AdminNote)
+	item.Title = stripForeignLinks(item.Title)
+	item.Caption = stripForeignLinks(item.Caption)
 
 	var episodes []Submission
 	var nextEpisodeID uint

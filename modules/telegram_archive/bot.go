@@ -30,11 +30,33 @@ type editState struct {
 }
 
 var (
-	reSeasonEpEN = regexp.MustCompile(`(?i)s(\d{1,2})\s*e(\d{1,3})`)
-	reEpisodeFa  = regexp.MustCompile(`(?:قسمت|اپیزود|part|ep|e)\s*[:#\-]?\s*(\d{1,3})`)
-	reSeasonFa   = regexp.MustCompile(`(?:فصل|season|s)\s*[:#\-]?\s*(\d{1,2})`)
-	reStripEp    = regexp.MustCompile(`(?i)(?:فصل\s*\d+|قسمت\s*\d+|اپیزود\s*\d+|s\d{1,2}\s*e\d{1,3}|ep\.?\s*\d+|season\s*\d+|episode\s*\d+)`)
+	reSeasonEpEN   = regexp.MustCompile(`(?i)s(\d{1,2})\s*e(\d{1,3})`)
+	reEpisodeFa    = regexp.MustCompile(`(?:قسمت|اپیزود|part|ep|e)\s*[:#\-]?\s*(\d{1,3})`)
+	reSeasonFa     = regexp.MustCompile(`(?:فصل|season|s)\s*[:#\-]?\s*(\d{1,2})`)
+	reStripEp      = regexp.MustCompile(`(?i)(?:فصل\s*\d+|قسمت\s*\d+|اپیزود\s*\d+|s\d{1,2}\s*e\d{1,3}|ep\.?\s*\d+|season\s*\d+|episode\s*\d+)`)
+	reForeignURL   = regexp.MustCompile(`(?i)(?:https?://\S+|www\.\S+|(?:t\.me|telegram\.me|instagram\.com|youtube\.com|youtu\.be)/\S+)`)
+	reForeignTag   = regexp.MustCompile(`@[A-Za-z0-9_]{3,}`)
+	reMultiBlankLn = regexp.MustCompile(`\n{3,}`)
 )
+
+// stripForeignLinks removes any external URLs, Telegram links, and @channel handles from captions/titles.
+func stripForeignLinks(raw string) string {
+	s := reForeignURL.ReplaceAllString(raw, "")
+	s = reForeignTag.ReplaceAllString(s, "")
+	lines := strings.Split(s, "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		// Drop lines that only had promo icons/arrows pointing to a removed link
+		if t == "" || t == "🆔" || t == "🔗" || t == "👇" || t == "👈" || t == "➡️" || t == "⬅️" || t == "|" || t == "-" {
+			continue
+		}
+		cleaned = append(cleaned, t)
+	}
+	res := strings.Join(cleaned, "\n")
+	res = reMultiBlankLn.ReplaceAllString(res, "\n\n")
+	return strings.TrimSpace(res)
+}
 
 func parseSeriesMeta(title, caption string) (seriesKey string, season int, episode int) {
 	season = 1
@@ -548,9 +570,14 @@ func (b *Bot) Run(ctx context.Context) {
 }
 
 func detectKindAndTitle(msg *Message, fileType, fileName, caption string) (string, string) {
-	title, kind := ParseTitleAndKind(caption)
+	cleanCap := stripForeignLinks(caption)
+	title, kind := ParseTitleAndKind(cleanCap)
 	if fileName != "" && title == "بدون عنوان" {
-		title, kind = ParseTitleAndKind(fileName)
+		title, kind = ParseTitleAndKind(stripForeignLinks(fileName))
+	}
+	title = stripForeignLinks(title)
+	if title == "" {
+		title = "بدون عنوان"
 	}
 	if msg.Audio != nil && strings.TrimSpace(msg.Audio.Title) != "" && (title == "بدون عنوان" || title == "") {
 		if strings.TrimSpace(msg.Audio.Performer) != "" {
@@ -582,9 +609,9 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 		return
 	}
 
-	caption := strings.TrimSpace(msg.Caption)
+	caption := stripForeignLinks(strings.TrimSpace(msg.Caption))
 	if caption == "" {
-		caption = strings.TrimSpace(msg.Text)
+		caption = stripForeignLinks(strings.TrimSpace(msg.Text))
 	}
 
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
@@ -1089,9 +1116,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	caption := strings.TrimSpace(msg.Caption)
+	caption := stripForeignLinks(strings.TrimSpace(msg.Caption))
 	if caption == "" {
-		caption = text
+		caption = stripForeignLinks(text)
 	}
 
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
