@@ -19,6 +19,7 @@ import (
 	"movie-platform/modules/auth"
 	"movie-platform/modules/catalog"
 	"movie-platform/modules/engagement"
+	"movie-platform/modules/games"
 	"movie-platform/modules/library"
 	"movie-platform/modules/livetv"
 	"movie-platform/modules/media"
@@ -126,6 +127,7 @@ func main() {
 	notificationHandler := notifications.NewHandler(db)
 	telegramArchiveHandler := telegramarchive.NewHandler(db, telegramCfg)
 	libraryHandler := library.NewHandler(db)
+	gamesHandler := games.NewHandler()
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
 	if err != nil {
 		logger.Error("live tv proxy configuration failed", "error", err)
@@ -186,6 +188,7 @@ func main() {
 			livetv.RegisterPublicRoutes(std, liveTvHandler)
 			telegramarchive.RegisterPublicRoutes(std, telegramArchiveHandler)
 			library.RegisterPublicRoutes(std, libraryHandler)
+			games.RegisterPublicRoutes(std, gamesHandler)
 
 			std.Group(func(protected chi.Router) {
 				protected.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
