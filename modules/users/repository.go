@@ -46,3 +46,11 @@ func (r *Repository) MarkPhoneVerified(userID uint, phone string, verifiedAt tim
 func (r *Repository) UpdatePassword(userID uint, passwordHash string) error {
 	return r.DB.Model(&User{}).Where("id = ?", userID).Update("password", passwordHash).Error
 }
+
+func (r *Repository) SaveTOTPSecret(userID uint, secret string) error {
+	return r.DB.Model(&User{}).Where("id = ?", userID).Update("totp_secret", secret).Error
+}
+
+func (r *Repository) EnableTOTP(userID uint) error {
+	return r.DB.Model(&User{}).Where("id = ?", userID).Update("totp_enabled", true).Error
+}

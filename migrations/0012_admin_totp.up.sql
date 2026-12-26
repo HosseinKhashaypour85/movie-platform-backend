@@ -1,0 +1,3 @@
+ALTER TABLE users
+  ADD COLUMN totp_secret VARCHAR(128) NULL AFTER role,
+  ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT FALSE AFTER totp_secret;

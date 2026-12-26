@@ -10,6 +10,8 @@ type User struct {
 	PhoneVerifiedAt *time.Time `json:"phone_verified_at,omitempty"`
 	Password        string     `gorm:"not null" json:"-"`
 	Role            string     `gorm:"size:20;default:user" json:"role"`
+	TOTPSecret      string     `gorm:"size:128" json:"-"`
+	TOTPEnabled     bool       `gorm:"default:false" json:"totp_enabled"`
 	IsActive        bool       `gorm:"default:true" json:"is_active"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
