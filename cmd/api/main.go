@@ -19,6 +19,7 @@ import (
 	"movie-platform/modules/auth"
 	"movie-platform/modules/catalog"
 	"movie-platform/modules/engagement"
+	"movie-platform/modules/library"
 	"movie-platform/modules/livetv"
 	"movie-platform/modules/media"
 	"movie-platform/modules/notifications"
@@ -79,6 +80,8 @@ func main() {
 			&watchparty.WatchRoomState{},
 			&telegramarchive.TelegramChannel{},
 			&telegramarchive.Submission{},
+			&library.Book{},
+			&library.MusicTrack{},
 		); err != nil {
 			logger.Error("migration failed", "error", err)
 			os.Exit(1)
@@ -122,6 +125,7 @@ func main() {
 	}
 	notificationHandler := notifications.NewHandler(db)
 	telegramArchiveHandler := telegramarchive.NewHandler(db, telegramCfg)
+	libraryHandler := library.NewHandler(db)
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
 	if err != nil {
 		logger.Error("live tv proxy configuration failed", "error", err)
@@ -143,8 +147,6 @@ func main() {
 		middleware.RequestID,
 		middleware.Recover(logger),
 		middleware.SecurityHeaders,
-		middleware.BodyLimit(1<<20),
-		middleware.Timeout(15*time.Second),
 		middleware.RateLimit(120, time.Minute),
 		middleware.CORS(cfg.AllowedOrigins),
 	)
@@ -166,37 +168,46 @@ func main() {
 	})
 
 	router.Route("/internal/v1", func(r chi.Router) {
+		r.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))
 		media.RegisterWorkerRoutes(r, mediaHandler)
 	})
 
 	router.Route("/api/v1", func(r chi.Router) {
-		auth.RegisterRoutes(r, authHandler)
-		catalog.RegisterRoutes(r, catalogHandler)
-		ads.RegisterPublicRoutes(r, adsHandler)
-		media.RegisterPublicRoutes(r, mediaHandler)
-		engagement.RegisterPublicRoutes(r, engagementHandler)
-		livetv.RegisterPublicRoutes(r, liveTvHandler)
-		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
+		// Large file uploads (PDF/EPUB/MP3/Covers up to 150MB) & static file streaming without 1MB limit.
+		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
 
-		r.Group(func(protected chi.Router) {
-			protected.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
-			admin.RegisterRoutes(protected, adminHandler)
-			ads.RegisterAdminRoutes(protected, adsHandler)
-			media.RegisterAdminRoutes(protected, mediaHandler)
-			media.RegisterUploadRoutes(protected, uploadHandler)
-			notifications.RegisterAdminRoutes(protected, notificationHandler)
-			telegramarchive.RegisterAdminRoutes(protected, telegramArchiveHandler)
-		})
+		r.Group(func(std chi.Router) {
+			std.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))
+			auth.RegisterRoutes(std, authHandler)
+			catalog.RegisterRoutes(std, catalogHandler)
+			ads.RegisterPublicRoutes(std, adsHandler)
+			media.RegisterPublicRoutes(std, mediaHandler)
+			engagement.RegisterPublicRoutes(std, engagementHandler)
+			livetv.RegisterPublicRoutes(std, liveTvHandler)
+			telegramarchive.RegisterPublicRoutes(std, telegramArchiveHandler)
+			library.RegisterPublicRoutes(std, libraryHandler)
 
-		r.Group(func(p chi.Router) {
-			p.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
-			users.RegisterRoutes(p, userHandler)
-			media.RegisterPlaybackRoutes(p, playbackHandler)
-			watch_history.RegisterRoutes(p, historyHandler)
-			notifications.RegisterUserRoutes(p, notificationHandler)
-			engagement.RegisterProtectedRoutes(p, engagementHandler)
-			watchparty.RegisterRoutes(p, wpHandler)
-			watchparty.RegisterWebSocketRoute(p, wpHub)
+			std.Group(func(protected chi.Router) {
+				protected.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
+				admin.RegisterRoutes(protected, adminHandler)
+				ads.RegisterAdminRoutes(protected, adsHandler)
+				media.RegisterAdminRoutes(protected, mediaHandler)
+				media.RegisterUploadRoutes(protected, uploadHandler)
+				notifications.RegisterAdminRoutes(protected, notificationHandler)
+				telegramarchive.RegisterAdminRoutes(protected, telegramArchiveHandler)
+				library.RegisterAdminRoutes(protected, libraryHandler)
+			})
+
+			std.Group(func(p chi.Router) {
+				p.Use(middleware.Auth(cfg.JWTSecret, cfg.JWTIssuer))
+				users.RegisterRoutes(p, userHandler)
+				media.RegisterPlaybackRoutes(p, playbackHandler)
+				watch_history.RegisterRoutes(p, historyHandler)
+				notifications.RegisterUserRoutes(p, notificationHandler)
+				engagement.RegisterProtectedRoutes(p, engagementHandler)
+				watchparty.RegisterRoutes(p, wpHandler)
+				watchparty.RegisterWebSocketRoute(p, wpHub)
+			})
 		})
 	})
 
@@ -212,7 +223,7 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
+		ReadTimeout:       120 * time.Second,
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,

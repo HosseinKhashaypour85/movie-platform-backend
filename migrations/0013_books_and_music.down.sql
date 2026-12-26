@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS music_tracks;
+DROP TABLE IF EXISTS books;

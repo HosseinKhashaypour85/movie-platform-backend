@@ -62,6 +62,9 @@ services:
       DB_TLS: ${DB_TLS:-skip-verify}
       APP_PORT: "8080"
       LIVETV_PROXY_URL: http://xray:10809
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - ./uploads:/app/uploads
     ports:
       - "${APP_PORT:-8080}:8080"
     healthcheck:
