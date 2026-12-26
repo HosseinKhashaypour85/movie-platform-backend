@@ -67,6 +67,7 @@ func RegisterAdminRoutes(r chi.Router, h *Handler) {
 
 		a.Get("/admin/music", h.ListAdminMusic)
 		a.Post("/admin/music", h.CreateMusic)
+		a.Post("/admin/music/fetch-lyrics", h.FetchLyrics)
 		a.Delete("/admin/music/{id}", h.DeleteMusic)
 	})
 }
@@ -279,10 +280,11 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 		Album       string `json:"album"`
 		Category    string `json:"category"`
 		CoverURL    string `json:"cover_url"`
-		AudioURL    string `json:"audio_url"`
-		Duration    string `json:"duration"`
-		Lyrics      string `json:"lyrics"`
-		IsPublished *bool  `json:"is_published"`
+		AudioURL        string `json:"audio_url"`
+		Duration        string `json:"duration"`
+		Lyrics          string `json:"lyrics"`
+		LyricsSourceURL string `json:"lyrics_source_url"`
+		IsPublished     *bool  `json:"is_published"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "invalid_json", "invalid request body")
@@ -302,6 +304,10 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 	if in.IsPublished != nil {
 		published = *in.IsPublished
 	}
+	lyricsText := strings.TrimSpace(in.Lyrics)
+	if lyricsText == "" && strings.TrimSpace(in.LyricsSourceURL) != "" {
+		lyricsText = fetchLyricsFromURL(r.Context(), in.LyricsSourceURL)
+	}
 	row := MusicTrack{
 		Title:       in.Title,
 		Artist:      in.Artist,
@@ -310,7 +316,7 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 		CoverURL:    strings.TrimSpace(in.CoverURL),
 		AudioURL:    in.AudioURL,
 		Duration:    strings.TrimSpace(in.Duration),
-		Lyrics:      strings.TrimSpace(in.Lyrics),
+		Lyrics:      lyricsText,
 		IsPublished: published,
 	}
 	if err := h.db.Create(&row).Error; err != nil {
