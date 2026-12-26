@@ -31,7 +31,13 @@ func newTelegramHTTPClient(timeout time.Duration) *http.Client {
 	}
 	if rawProxy := strings.TrimSpace(os.Getenv("LIVETV_PROXY_URL")); rawProxy != "" {
 		if proxyURL, err := url.Parse(rawProxy); err == nil {
-			transport.Proxy = http.ProxyURL(proxyURL)
+			transport.Proxy = func(req *http.Request) (*url.URL, error) {
+				host := strings.ToLower(req.URL.Hostname())
+				if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "telegram-bot-api" || !strings.Contains(host, ".") {
+					return nil, nil
+				}
+				return proxyURL, nil
+			}
 		}
 	}
 	return &http.Client{

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -464,7 +466,7 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
 			return
 		}
-		metaResp, err := h.apiClient.Do(metaReq)
+		metaResp, err := h.streamClient.Do(metaReq)
 		if err != nil {
 			httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
 			return
@@ -482,6 +484,31 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
 			return
 		}
+
+		// Local Telegram Bot API (--local) returns an absolute path inside /var/lib/telegram-bot-api/
+		if strings.HasPrefix(tgFile.Result.FilePath, "/") {
+			cleanPath := filepath.Clean(tgFile.Result.FilePath)
+			if !strings.HasPrefix(cleanPath, "/var/lib/telegram-bot-api/") {
+				httpx.Error(w, 403, "invalid_local_path", "invalid telegram local file path")
+				return
+			}
+			f, err := os.Open(cleanPath)
+			if err != nil {
+				httpx.Error(w, 502, "telegram_file_unavailable", "Telegram local file not accessible")
+				return
+			}
+			defer f.Close()
+			st, err := f.Stat()
+			if err != nil {
+				httpx.Error(w, 502, "telegram_file_unavailable", "Telegram local file stat failed")
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeContent(w, r, filepath.Base(cleanPath), st.ModTime(), f)
+			return
+		}
+
 		fileURL = fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, tgFile.Result.FilePath)
 	} else if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
 		fileURL = item.SourceURL
