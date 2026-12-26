@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +26,7 @@ var allowedPlaylistSources = map[string]string{
 	"ir":       "https://iptv-org.github.io/iptv/countries/ir.m3u",
 	"country":  "https://iptv-org.github.io/iptv/index.country.m3u",
 	"category": "https://iptv-org.github.io/iptv/index.category.m3u",
+	"gem":      "https://raw.githubusercontent.com/DarkNamaTv/FaTv/main/data/channels.json",
 }
 
 var uriAttrRegex = regexp.MustCompile(`URI="([^"]+)"`)
@@ -143,6 +146,10 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if source == "gem" {
+		body = buildGemM3UFromFaTvJSON(body)
+	}
+
 	h.cacheMu.Lock()
 	h.cache[source] = cachedPlaylist{
 		body:      body,
@@ -154,6 +161,72 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+func buildGemM3UFromFaTvJSON(raw []byte) []byte {
+	var parsed struct {
+		Channels []struct {
+			ID         int    `json:"channel_id"`
+			CategoryID int    `json:"category_id"`
+			NameFa     string `json:"channel_name"`
+			NameEn     string `json:"channel_name_en"`
+			Image      string `json:"channel_image"`
+			URL        string `json:"channel_url"`
+		} `json:"channels"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return []byte("#EXTM3U\n")
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString("#EXTM3U\n")
+	for _, ch := range parsed.Channels {
+		u := strings.TrimSpace(ch.URL)
+		if u == "" || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
+			continue
+		}
+		hay := strings.ToLower(ch.NameEn + " " + ch.NameFa)
+		isGem := ch.CategoryID == 6164 ||
+			strings.Contains(hay, "gem") ||
+			strings.Contains(hay, "جم") ||
+			strings.Contains(hay, "rubix") ||
+			strings.Contains(hay, "river")
+		if !isGem {
+			continue
+		}
+
+		group := "Series"
+		switch {
+		case strings.Contains(hay, "sport"):
+			group = "Sports"
+		case strings.Contains(hay, "kid") || strings.Contains(hay, "junior"):
+			group = "Kids"
+		case strings.Contains(hay, "mifa") || strings.Contains(hay, "music"):
+			group = "Music"
+		case strings.Contains(hay, "nature") || strings.Contains(hay, "documentary"):
+			group = "Documentary"
+		case strings.Contains(hay, "film") || strings.Contains(hay, "movie") || strings.Contains(hay, "bollywood") || strings.Contains(hay, "onyx") || strings.Contains(hay, "classic"):
+			group = "Movies"
+		case strings.Contains(hay, "food") || strings.Contains(hay, "life") || strings.Contains(hay, "fit") || strings.Contains(hay, "entertainment") || strings.Contains(hay, "comedy"):
+			group = "Entertainment"
+		}
+
+		title := strings.TrimSpace(ch.NameFa)
+		if en := strings.TrimSpace(ch.NameEn); en != "" {
+			if title != "" && !strings.EqualFold(title, en) {
+				title = fmt.Sprintf("%s (%s)", title, en)
+			} else {
+				title = en
+			}
+		}
+		if title == "" {
+			title = "GEM TV"
+		}
+
+		fmt.Fprintf(&buf, "#EXTINF:-1 tvg-id=\"gem-%d\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s\n",
+			ch.ID, strings.TrimSpace(ch.Image), group, title, u)
+	}
+	return buf.Bytes()
 }
 
 func (h *Handler) ProxyStream(w http.ResponseWriter, r *http.Request) {
