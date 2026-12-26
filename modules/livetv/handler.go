@@ -240,13 +240,17 @@ func (h *Handler) buildLiveGemM3U(ctx context.Context, raw []byte) []byte {
 		})
 	}
 
-	// Probe all candidate GEM streams concurrently so only live playable streams are returned.
+	// Probe all candidate GEM streams concurrently (bounded to 8 at a time) so only live playable streams are returned.
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i := range list {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, list[idx].url, nil)
 			if err != nil {
@@ -259,7 +263,7 @@ func (h *Handler) buildLiveGemM3U(ctx context.Context, raw []byte) []byte {
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				head, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+				head, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 				if bytes.Contains(head, []byte("#EXTM3U")) {
 					list[idx].alive = true
 				}
