@@ -54,6 +54,7 @@ func NewHandler(db *gorm.DB) *Handler {
 
 func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/books", h.ListPublicBooks)
+	r.Get("/books/{id}", h.GetPublicBook)
 	r.Get("/music", h.ListPublicMusic)
 	r.Get("/music/{id}", h.GetPublicMusic)
 }
@@ -164,6 +165,20 @@ func (h *Handler) ListPublicBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetPublicBook(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.Error(w, http.StatusBadRequest, "invalid_id", "invalid book id")
+		return
+	}
+	var item Book
+	if err := h.db.Where("id = ? AND is_published = ?", id, true).First(&item).Error; err != nil {
+		httpx.Error(w, http.StatusNotFound, "not_found", "book not found")
+		return
+	}
+	httpx.JSON(w, http.StatusOK, item)
 }
 
 func (h *Handler) ListAdminBooks(w http.ResponseWriter, r *http.Request) {
