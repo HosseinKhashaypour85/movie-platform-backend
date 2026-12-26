@@ -136,20 +136,22 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	extracted := 0
+	var report extractReport
 	if ch.Username != "" {
-		if cnt, pageTitle, err := h.extractChannelVideos(r.Context(), &ch); err == nil {
-			extracted = cnt
-			if pageTitle != "" && ch.Title == "@"+ch.Username {
-				ch.Title = pageTitle
-				_ = h.db.Model(&ch).Update("title", pageTitle).Error
+		if rep, err := h.extractChannelVideos(r.Context(), &ch); err == nil {
+			report = rep
+			if rep.PageTitle != "" && ch.Title == "@"+ch.Username {
+				ch.Title = rep.PageTitle
+				_ = h.db.Model(&ch).Update("title", rep.PageTitle).Error
 			}
 		}
 	}
 
 	httpx.JSON(w, 201, map[string]any{
-		"channel":         ch,
-		"extracted_count": extracted,
+		"channel":          ch,
+		"extracted_count":  report.Extracted,
+		"preview_disabled": report.PreviewDisabled,
+		"message":          report.Message,
 	})
 }
 
@@ -167,24 +169,20 @@ func (h *Handler) SyncChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	if strings.TrimSpace(ch.Username) == "" {
-		httpx.JSON(w, 200, map[string]any{
-			"extracted_count": 0,
-			"message":         "کانال خصوصی بدون یوزرنیم است؛ ویدیوهای فورواردشده توسط ربات به صورت خودکار دریافت می‌شوند.",
-		})
-		return
-	}
-	cnt, pageTitle, err := h.extractChannelVideos(r.Context(), &ch)
+	rep, err := h.extractChannelVideos(r.Context(), &ch)
 	if err != nil {
 		httpx.Error(w, 502, "sync_failed", "خطا در دریافت ویدیوها از کانال تلگرام")
 		return
 	}
-	if pageTitle != "" && ch.Title == "@"+ch.Username {
-		_ = h.db.Model(&ch).Update("title", pageTitle).Error
+	if rep.PageTitle != "" && ch.Title == "@"+ch.Username {
+		_ = h.db.Model(&ch).Update("title", rep.PageTitle).Error
 	}
 	httpx.JSON(w, 200, map[string]any{
-		"extracted_count": cnt,
-		"channel_id":      ch.ID,
+		"extracted_count":  rep.Extracted,
+		"skipped_large":    rep.SkippedTooLarge,
+		"preview_disabled": rep.PreviewDisabled,
+		"message":          rep.Message,
+		"channel_id":       ch.ID,
 	})
 }
 

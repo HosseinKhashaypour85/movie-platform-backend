@@ -17,12 +17,13 @@ import (
 )
 
 var (
-	rePostBlock = regexp.MustCompile(`(?s)data-post="([^"/]+)/(\d+)"(.*?)(?:<div class="tgme_widget_message_wrap|$)`)
+	reDataPost  = regexp.MustCompile(`data-post="([^"/]+)/(\d+)"`)
 	reVideoSrc  = regexp.MustCompile(`<video[^>]+src="([^"]+)"`)
 	reMsgText   = regexp.MustCompile(`(?s)<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>`)
 	reHTMLTags  = regexp.MustCompile(`<[^>]+>`)
 	reDirectVid = regexp.MustCompile(`https?://[^\s"'<>]+\.(?:mp4|m3u8|mkv|webm)(?:\?[^\s"'<>]*)?`)
 	rePageTitle = regexp.MustCompile(`(?s)<div class="tgme_channel_info_header_title"[^>]*>.*?<span[^>]*>(.*?)</span>`)
+	reBefore    = regexp.MustCompile(`href="/s/[^"?]+\?before=(\d+)"`)
 )
 
 func normalizeChannelTarget(raw string) (chatID int64, username string) {
@@ -101,106 +102,158 @@ func cleanTelegramCaption(rawHTML string) (title, caption string) {
 	return title, caption
 }
 
-// extractChannelVideos fetches https://t.me/s/<username> (via Xray proxy when enabled)
+type extractReport struct {
+	Extracted       int
+	SkippedTooLarge int
+	PreviewDisabled bool
+	PageTitle       string
+	Message         string
+}
+
+// extractChannelVideos fetches https://t.me/s/<username> (up to 3 pages via Xray proxy)
 // and extracts video posts & direct stream URLs into submissions with zero disk storage.
-func (h *Handler) extractChannelVideos(ctx context.Context, ch *TelegramChannel) (int, string, error) {
+func (h *Handler) extractChannelVideos(ctx context.Context, ch *TelegramChannel) (extractReport, error) {
+	var report extractReport
 	uname := strings.TrimPrefix(strings.TrimSpace(ch.Username), "@")
 	if uname == "" {
-		return 0, "", nil
+		report.Message = "کانال خصوصی بدون یوزرنیم است؛ ویدیوهای فورواردشده توسط ربات به صورت خودکار دریافت می‌شوند."
+		return report, nil
 	}
 
-	previewURL := fmt.Sprintf("https://t.me/s/%s", url.PathEscape(uname))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, previewURL, nil)
-	if err != nil {
-		return 0, "", err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-
-	resp, err := h.apiClient.Do(req)
-	if err != nil {
-		return 0, "", err
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return 0, "", err
-	}
-	pageHTML := string(bodyBytes)
-
-	pageTitle := ""
-	if m := rePageTitle.FindStringSubmatch(pageHTML); len(m) > 1 {
-		pageTitle = strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(m[1], "")))
-	}
-
-	matches := rePostBlock.FindAllStringSubmatch(pageHTML, -1)
-	extracted := 0
 	status := "pending"
 	if ch.AutoPublish {
 		status = "approved"
 	}
 
-	for _, m := range matches {
-		if len(m) < 4 {
-			continue
-		}
-		postUser := m[1]
-		msgID, err := strconv.Atoi(m[2])
-		if err != nil || msgID <= 0 {
-			continue
-		}
-		block := m[3]
+	nextURL := fmt.Sprintf("https://t.me/s/%s", url.PathEscape(uname))
+	seenBefore := map[string]bool{}
 
-		videoURL := ""
-		if vm := reVideoSrc.FindStringSubmatch(block); len(vm) > 1 {
-			videoURL = html.UnescapeString(strings.TrimSpace(vm[1]))
+	for page := 0; page < 3 && nextURL != ""; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
+		if err != nil {
+			return report, err
 		}
-		if videoURL == "" {
-			if dm := reDirectVid.FindString(block); dm != "" {
-				videoURL = html.UnescapeString(strings.TrimSpace(dm))
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+		resp, err := h.apiClient.Do(req)
+		if err != nil {
+			return report, err
+		}
+		finalPath := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalPath = resp.Request.URL.Path
+		}
+		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			return report, readErr
+		}
+		pageHTML := string(bodyBytes)
+
+		// Detect when Telegram redirects /s/<username> -> /<username> (web preview disabled / restricted channel)
+		if !strings.Contains(finalPath, "/s/") || !strings.Contains(pageHTML, "tgme_widget_message_wrap") {
+			if page == 0 {
+				report.PreviewDisabled = true
+				report.Message = fmt.Sprintf(
+					"تلگرام پیش‌نمایش وب (/s/) کانال @%s را غیرفعال کرده است (معمولاً در کانال‌های فیلم/محدود). برای استخراج از این کانال، توکن ربات تلگرام (TELEGRAM_ARCHIVE_BOT_TOKEN) را در سرور تنظیم کرده و ربات را ادمین کانال کنید تا فیلم‌ها با فوروارد استریم شوند.",
+					uname,
+				)
+			}
+			break
+		}
+
+		if report.PageTitle == "" {
+			if m := rePageTitle.FindStringSubmatch(pageHTML); len(m) > 1 {
+				report.PageTitle = strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(m[1], "")))
 			}
 		}
-		if videoURL == "" {
-			continue
-		}
 
-		title := fmt.Sprintf("فیلم #%d از @%s", msgID, postUser)
-		caption := ""
-		if tm := reMsgText.FindStringSubmatch(block); len(tm) > 1 {
-			t, c := cleanTelegramCaption(tm[1])
-			if t != "" {
-				title = t
+		blocks := strings.Split(pageHTML, "tgme_widget_message_wrap")
+		for _, block := range blocks[1:] {
+			pm := reDataPost.FindStringSubmatch(block)
+			if len(pm) < 3 {
+				continue
 			}
-			caption = c
+			postUser := pm[1]
+			msgID, err := strconv.Atoi(pm[2])
+			if err != nil || msgID <= 0 {
+				continue
+			}
+
+			videoURL := ""
+			if vm := reVideoSrc.FindStringSubmatch(block); len(vm) > 1 {
+				videoURL = html.UnescapeString(strings.TrimSpace(vm[1]))
+			}
+			if videoURL == "" {
+				if dm := reDirectVid.FindString(block); dm != "" {
+					videoURL = html.UnescapeString(strings.TrimSpace(dm))
+				}
+			}
+			if videoURL == "" {
+				if strings.Contains(block, "media_not_supported") || strings.Contains(block, "tgme_widget_message_video_player") {
+					report.SkippedTooLarge++
+				}
+				continue
+			}
+
+			title := fmt.Sprintf("فیلم #%d از @%s", msgID, postUser)
+			caption := ""
+			if tm := reMsgText.FindStringSubmatch(block); len(tm) > 1 {
+				t, c := cleanTelegramCaption(tm[1])
+				if t != "" {
+					title = t
+				}
+				caption = c
+			}
+
+			kind := "movie"
+			lowerCap := strings.ToLower(title + " " + caption)
+			if strings.Contains(lowerCap, "سریال") || strings.Contains(lowerCap, "قسمت") || strings.Contains(lowerCap, "season") || strings.Contains(lowerCap, "episode") {
+				kind = "series"
+			}
+
+			sub := Submission{
+				TelegramChatID: ch.ChatID,
+				TelegramMsgID:  msgID,
+				Kind:           kind,
+				Title:          title,
+				Caption:        caption,
+				SourceURL:      videoURL,
+				FileType:       "video",
+				Status:         status,
+				AdminNote:      fmt.Sprintf("https://t.me/%s/%d", postUser, msgID),
+			}
+
+			if err := h.db.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "telegram_chat_id"}, {Name: "telegram_msg_id"}},
+				DoUpdates: clause.AssignmentColumns([]string{"source_url", "title", "caption", "updated_at"}),
+			}).Create(&sub).Error; err == nil {
+				report.Extracted++
+			}
 		}
 
-		kind := "movie"
-		lowerCap := strings.ToLower(title + " " + caption)
-		if strings.Contains(lowerCap, "سریال") || strings.Contains(lowerCap, "قسمت") || strings.Contains(lowerCap, "season") || strings.Contains(lowerCap, "episode") {
-			kind = "series"
-		}
-
-		sub := Submission{
-			TelegramChatID: ch.ChatID,
-			TelegramMsgID:  msgID,
-			Kind:           kind,
-			Title:          title,
-			Caption:        caption,
-			SourceURL:      videoURL,
-			FileType:       "video",
-			Status:         status,
-			AdminNote:      fmt.Sprintf("https://t.me/%s/%d", postUser, msgID),
-		}
-
-		if err := h.db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "telegram_chat_id"}, {Name: "telegram_msg_id"}},
-			DoUpdates: clause.AssignmentColumns([]string{"source_url", "title", "caption", "updated_at"}),
-		}).Create(&sub).Error; err == nil {
-			extracted++
+		// Find older page (?before=...)
+		nextURL = ""
+		if bm := reBefore.FindStringSubmatch(pageHTML); len(bm) > 1 && !seenBefore[bm[1]] {
+			seenBefore[bm[1]] = true
+			nextURL = fmt.Sprintf("https://t.me/s/%s?before=%s", url.PathEscape(uname), bm[1])
 		}
 	}
 
-	return extracted, pageTitle, nil
+	if report.Message == "" {
+		if report.Extracted > 0 {
+			report.Message = fmt.Sprintf("استخراج انجام شد: %d ویدیو با لینک پخش استریم ثبت شد.", report.Extracted)
+		} else if report.SkippedTooLarge > 0 {
+			report.Message = fmt.Sprintf(
+				"در پیش‌نمایش وب @%s تعداد %d ویدیوی حجیم (>۲۰ مگابایت) دیده شد که تلگرام لینک وب آن را محدود کرده است. برای استریم فایل‌های حجیم، ربات تلگرام را در سرور تنظیم و ادمین کانال کنید.",
+				uname, report.SkippedTooLarge,
+			)
+		} else {
+			report.Message = fmt.Sprintf("ویدیوی قابل استریم در آخرین پست‌های کانال @%s یافت نشد.", uname)
+		}
+	}
+
+	return report, nil
 }
 
 // resolveFreshTelegramVideoURL refreshes an expired Telegram CDN video URL from the post embed page.
