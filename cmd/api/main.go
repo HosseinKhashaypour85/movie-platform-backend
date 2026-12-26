@@ -143,6 +143,7 @@ func main() {
 	wpService := watchparty.NewService(wpRepo, wpConfig, db, wpBroadcaster, catalog.NewRepository(db), playbackHandler, logger)
 	wpHandler := watchparty.NewHandler(wpService, logger)
 	wpHub := watchparty.NewWSHub(wpService, logger, wpConfig, wpBroadcaster, cfg.AllowedOrigins)
+	wpLiveHub := watchparty.NewLiveHub()
 
 	router := chi.NewRouter()
 	router.Use(
@@ -175,11 +176,12 @@ func main() {
 	})
 
 	router.Route("/api/v1", func(r chi.Router) {
-		// Long-lived streaming, large uploads, and Xray proxy routes without 1MB/15s limit.
+		// Long-lived streaming, large uploads, WebSockets, and Xray proxy routes without 1MB/15s limit.
 		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
 		games.RegisterProxyRoutes(r, gamesHandler)
 		livetv.RegisterPublicRoutes(r, liveTvHandler)
 		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
+		watchparty.RegisterLiveRoutes(r, wpLiveHub)
 
 		r.Group(func(std chi.Router) {
 			std.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))
