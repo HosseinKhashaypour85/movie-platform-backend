@@ -55,6 +55,7 @@ func NewHandler(db *gorm.DB) *Handler {
 func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/books", h.ListPublicBooks)
 	r.Get("/music", h.ListPublicMusic)
+	r.Get("/music/{id}", h.GetPublicMusic)
 }
 
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
@@ -248,6 +249,20 @@ func (h *Handler) ListPublicMusic(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (h *Handler) GetPublicMusic(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.Error(w, http.StatusBadRequest, "invalid_id", "invalid music id")
+		return
+	}
+	var item MusicTrack
+	if err := h.db.Where("id = ? AND is_published = ?", id, true).First(&item).Error; err != nil {
+		httpx.Error(w, http.StatusNotFound, "not_found", "music track not found")
+		return
+	}
+	httpx.JSON(w, http.StatusOK, item)
+}
+
 func (h *Handler) ListAdminMusic(w http.ResponseWriter, r *http.Request) {
 	var items []MusicTrack
 	if err := h.db.Order("id DESC").Limit(200).Find(&items).Error; err != nil {
@@ -266,6 +281,7 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 		CoverURL    string `json:"cover_url"`
 		AudioURL    string `json:"audio_url"`
 		Duration    string `json:"duration"`
+		Lyrics      string `json:"lyrics"`
 		IsPublished *bool  `json:"is_published"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -294,6 +310,7 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 		CoverURL:    strings.TrimSpace(in.CoverURL),
 		AudioURL:    in.AudioURL,
 		Duration:    strings.TrimSpace(in.Duration),
+		Lyrics:      strings.TrimSpace(in.Lyrics),
 		IsPublished: published,
 	}
 	if err := h.db.Create(&row).Error; err != nil {

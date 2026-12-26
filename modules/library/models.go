@@ -29,6 +29,7 @@ type MusicTrack struct {
 	CoverURL    string    `gorm:"size:2048" json:"cover_url,omitempty"`
 	AudioURL    string    `gorm:"size:2048;not null" json:"audio_url"`
 	Duration    string    `gorm:"size:40" json:"duration,omitempty"`
+	Lyrics      string    `gorm:"type:text" json:"lyrics,omitempty"`
 	IsPublished bool      `gorm:"not null;default:true;index" json:"is_published"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
