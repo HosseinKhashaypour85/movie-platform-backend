@@ -50,6 +50,7 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 type createChannelRequest struct {
+	Target      string `json:"target"`
 	ChatID      int64  `json:"chat_id"`
 	Username    string `json:"username"`
 	Title       string `json:"title"`
@@ -62,11 +63,56 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_json", "invalid request body")
 		return
 	}
-	in.Title = strings.TrimSpace(in.Title)
-	in.Username = strings.TrimSpace(in.Username)
-	if in.ChatID == 0 || len(in.Title) < 2 || len(in.Title) > 200 {
-		httpx.Error(w, 400, "invalid_input", "chat_id and title (2-200 chars) are required")
+
+	rawTarget := strings.TrimSpace(in.Target)
+	if rawTarget == "" {
+		if strings.TrimSpace(in.Username) != "" {
+			rawTarget = in.Username
+		} else if in.ChatID != 0 {
+			rawTarget = strconv.FormatInt(in.ChatID, 10)
+		}
+	}
+	if rawTarget == "" {
+		httpx.Error(w, 400, "invalid_input", "target channel id or username is required")
 		return
+	}
+
+	parsedChatID, parsedUsername := normalizeChannelTarget(rawTarget)
+	if in.ChatID != 0 {
+		parsedChatID = in.ChatID
+	}
+	if parsedUsername == "" && strings.TrimSpace(in.Username) != "" {
+		_, parsedUsername = normalizeChannelTarget(in.Username)
+	}
+
+	botLookup := rawTarget
+	if parsedUsername != "" {
+		botLookup = "@" + parsedUsername
+	}
+	botChatID, botTitle, botUsername := h.resolveBotChatInfo(r.Context(), botLookup)
+	if botChatID != 0 {
+		parsedChatID = botChatID
+	}
+	if parsedUsername == "" && botUsername != "" {
+		parsedUsername = botUsername
+	}
+	if parsedChatID == 0 && parsedUsername != "" {
+		parsedChatID = syntheticChatID(parsedUsername)
+	}
+	if parsedChatID == 0 {
+		httpx.Error(w, 400, "invalid_input", "could not resolve channel id")
+		return
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		if botTitle != "" {
+			title = botTitle
+		} else if parsedUsername != "" {
+			title = "@" + parsedUsername
+		} else {
+			title = fmt.Sprintf("کانال %d", parsedChatID)
+		}
 	}
 
 	autoPublish := true
@@ -75,21 +121,71 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ch := TelegramChannel{
-		ChatID:      in.ChatID,
-		Username:    in.Username,
-		Title:       in.Title,
+		ChatID:      parsedChatID,
+		Username:    parsedUsername,
+		Title:       title,
 		AutoPublish: autoPublish,
 		IsActive:    true,
 	}
 	if err := h.db.Create(&ch).Error; err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
-			httpx.Error(w, 409, "channel_conflict", "channel with this chat_id already exists")
+			httpx.Error(w, 409, "channel_conflict", "این کانال قبلاً ثبت شده است")
 			return
 		}
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	httpx.JSON(w, 201, ch)
+
+	extracted := 0
+	if ch.Username != "" {
+		if cnt, pageTitle, err := h.extractChannelVideos(r.Context(), &ch); err == nil {
+			extracted = cnt
+			if pageTitle != "" && ch.Title == "@"+ch.Username {
+				ch.Title = pageTitle
+				_ = h.db.Model(&ch).Update("title", pageTitle).Error
+			}
+		}
+	}
+
+	httpx.JSON(w, 201, map[string]any{
+		"channel":         ch,
+		"extracted_count": extracted,
+	})
+}
+
+func (h *Handler) SyncChannel(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUintID(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	var ch TelegramChannel
+	if err := h.db.First(&ch, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			httpx.Error(w, 404, "not_found", "channel not found")
+			return
+		}
+		httpx.Error(w, 500, "internal_error", "internal server error")
+		return
+	}
+	if strings.TrimSpace(ch.Username) == "" {
+		httpx.JSON(w, 200, map[string]any{
+			"extracted_count": 0,
+			"message":         "کانال خصوصی بدون یوزرنیم است؛ ویدیوهای فورواردشده توسط ربات به صورت خودکار دریافت می‌شوند.",
+		})
+		return
+	}
+	cnt, pageTitle, err := h.extractChannelVideos(r.Context(), &ch)
+	if err != nil {
+		httpx.Error(w, 502, "sync_failed", "خطا در دریافت ویدیوها از کانال تلگرام")
+		return
+	}
+	if pageTitle != "" && ch.Title == "@"+ch.Username {
+		_ = h.db.Model(&ch).Update("title", pageTitle).Error
+	}
+	httpx.JSON(w, 200, map[string]any{
+		"extracted_count": cnt,
+		"channel_id":      ch.ID,
+	})
 }
 
 type updateChannelRequest struct {
@@ -326,7 +422,7 @@ func (h *Handler) DeleteSubmission(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
 	var items []Submission
-	if err := h.db.Where("status = ? AND telegram_file_id <> ''", "approved").
+	if err := h.db.Where("status = ? AND (telegram_file_id <> '' OR source_url <> '')", "approved").
 		Order("created_at DESC").
 		Limit(100).
 		Find(&items).Error; err != nil {
@@ -335,20 +431,14 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	}
 
 	for i := range items {
-		if items[i].SourceURL == "" {
-			items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
-		}
+		items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
 	}
 	httpx.JSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
-// StreamTelegramFile resolves the fresh file_path from Telegram Bot API getFile
-// and streams bytes directly from Telegram Cloud with HTTP Range support (0 disk usage).
+// StreamTelegramFile streams video bytes directly from Telegram Cloud (via Bot API getFile
+// OR extracted public channel CDN URL) with HTTP Range support and zero disk usage.
 func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(h.cfg.Token) == "" {
-		httpx.Error(w, 503, "telegram_not_configured", "Telegram archive bot token is not configured")
-		return
-	}
 	id, ok := parseUintID(w, chi.URLParam(r, "id"))
 	if !ok {
 		return
@@ -363,49 +453,68 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	if item.TelegramFileID == "" {
-		httpx.Error(w, 404, "no_telegram_file", "submission has no telegram file_id")
+
+	var fileURL string
+	if item.TelegramFileID != "" {
+		if strings.TrimSpace(h.cfg.Token) == "" {
+			httpx.Error(w, 503, "telegram_not_configured", "Telegram archive bot token is not configured")
+			return
+		}
+		getFileURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", h.cfg.APIBaseURL, h.cfg.Token, item.TelegramFileID)
+		metaReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, getFileURL, nil)
+		if err != nil {
+			httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
+			return
+		}
+		metaResp, err := h.apiClient.Do(metaReq)
+		if err != nil {
+			httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
+			return
+		}
+		defer metaResp.Body.Close()
+
+		var tgFile struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				FilePath string `json:"file_path"`
+				FileSize int64  `json:"file_size"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(metaResp.Body).Decode(&tgFile); err != nil || !tgFile.OK || tgFile.Result.FilePath == "" {
+			httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
+			return
+		}
+		fileURL = fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, tgFile.Result.FilePath)
+	} else if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
+		fileURL = item.SourceURL
+	} else {
+		httpx.Error(w, 404, "no_telegram_file", "submission has no playable stream URL")
 		return
 	}
 
-	getFileURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", h.cfg.APIBaseURL, h.cfg.Token, item.TelegramFileID)
-	metaReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, getFileURL, nil)
-	if err != nil {
-		httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
-		return
-	}
-	metaResp, err := h.apiClient.Do(metaReq)
-	if err != nil {
-		httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
-		return
-	}
-	defer metaResp.Body.Close()
-
-	var tgFile struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			FilePath string `json:"file_path"`
-			FileSize int64  `json:"file_size"`
-		} `json:"result"`
-		Description string `json:"description"`
-	}
-	if err := json.NewDecoder(metaResp.Body).Decode(&tgFile); err != nil || !tgFile.OK || tgFile.Result.FilePath == "" {
-		httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
-		return
+	doStream := func(target string) (*http.Response, error) {
+		streamReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		if rng := r.Header.Get("Range"); rng != "" {
+			streamReq.Header.Set("Range", rng)
+		}
+		streamReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+		return h.streamClient.Do(streamReq)
 	}
 
-	fileURL := fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, tgFile.Result.FilePath)
-	streamReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, fileURL, nil)
-	if err != nil {
-		httpx.Error(w, 500, "internal_error", "failed to create telegram stream request")
-		return
+	streamResp, err := doStream(fileURL)
+	if (err != nil || streamResp.StatusCode == http.StatusForbidden || streamResp.StatusCode == http.StatusNotFound || streamResp.StatusCode == http.StatusGone) && item.TelegramFileID == "" && strings.HasPrefix(item.AdminNote, "https://t.me/") {
+		if streamResp != nil {
+			streamResp.Body.Close()
+		}
+		if fresh := h.resolveFreshTelegramVideoURL(r.Context(), item.AdminNote); fresh != "" {
+			_ = h.db.Model(&item).Update("source_url", fresh).Error
+			streamResp, err = doStream(fresh)
+		}
 	}
-	if rng := r.Header.Get("Range"); rng != "" {
-		streamReq.Header.Set("Range", rng)
-	}
-
-	streamResp, err := h.streamClient.Do(streamReq)
-	if err != nil {
+	if err != nil || streamResp == nil {
 		httpx.Error(w, 502, "telegram_stream_failed", "failed to stream media from Telegram cloud")
 		return
 	}
@@ -438,6 +547,7 @@ func RegisterAdminRoutes(r chi.Router, h *Handler) {
 		admin.Use(middleware.RequireRole("admin"))
 		admin.Get("/admin/telegram-archive/channels", h.ListChannels)
 		admin.Post("/admin/telegram-archive/channels", h.CreateChannel)
+		admin.Post("/admin/telegram-archive/channels/{id}/sync", h.SyncChannel)
 		admin.Patch("/admin/telegram-archive/channels/{id}", h.UpdateChannel)
 		admin.Delete("/admin/telegram-archive/channels/{id}", h.DeleteChannel)
 

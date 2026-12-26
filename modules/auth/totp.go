@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	totpIssuer      = "CinemaPlus"
+	totpIssuer      = "GatePlay"
 	totpPeriod      = 30
 	totpChallengeTT = 5 * time.Minute
 )
