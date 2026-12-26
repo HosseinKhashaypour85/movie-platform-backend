@@ -27,6 +27,9 @@ type Submission struct {
 	TelegramMsgID  int            `gorm:"uniqueIndex:idx_telegram_message" json:"telegram_msg_id"`
 	TelegramUserID int64          `gorm:"index" json:"telegram_user_id"`
 	Kind           string         `gorm:"size:20;index" json:"kind"`
+	SeriesKey      string         `gorm:"size:200;default:'';index" json:"series_key,omitempty"`
+	SeasonNumber   int            `gorm:"default:1" json:"season_number"`
+	EpisodeNumber  int            `gorm:"default:1" json:"episode_number"`
 	Title          string         `gorm:"size:255" json:"title"`
 	Caption        string         `gorm:"type:text" json:"caption"`
 	SourceURL      string         `gorm:"size:1000" json:"source_url"`

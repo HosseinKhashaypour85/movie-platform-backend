@@ -435,17 +435,59 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	var items []Submission
 	if err := h.db.Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
 		Order("created_at DESC").
-		Limit(100).
+		Limit(200).
 		Find(&items).Error; err != nil {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
 
+	// Group series episodes by series_key so each series shows as one clean card (pointing to Episode 1),
+	// while keeping all movies individually.
+	type catalogEntry struct {
+		Submission
+		EpisodeCount int `json:"episode_count,omitempty"`
+	}
+
+	seriesGroups := make(map[string][]Submission)
 	for i := range items {
 		items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
 		items[i].PosterURL = resolvePosterFromNote(items[i].AdminNote)
+		if items[i].Kind == "series" && strings.TrimSpace(items[i].SeriesKey) != "" {
+			seriesGroups[items[i].SeriesKey] = append(seriesGroups[items[i].SeriesKey], items[i])
+		}
 	}
-	httpx.JSON(w, 200, map[string]any{"items": items, "total": len(items)})
+
+	seenSeries := make(map[string]bool)
+	out := make([]catalogEntry, 0, len(items))
+	for _, it := range items {
+		if it.Kind == "series" && strings.TrimSpace(it.SeriesKey) != "" {
+			if seenSeries[it.SeriesKey] {
+				continue
+			}
+			seenSeries[it.SeriesKey] = true
+			eps := seriesGroups[it.SeriesKey]
+			// Pick earliest episode (Season 1, Ep 1) as the entry point, but keep best poster if available.
+			rep := eps[0]
+			bestPoster := rep.PosterURL
+			for _, e := range eps {
+				if e.PosterURL != "" && bestPoster == "" {
+					bestPoster = e.PosterURL
+				}
+				if e.SeasonNumber < rep.SeasonNumber || (e.SeasonNumber == rep.SeasonNumber && e.EpisodeNumber < rep.EpisodeNumber) {
+					rep = e
+				}
+			}
+			if rep.PosterURL == "" {
+				rep.PosterURL = bestPoster
+			}
+			rep.Title = it.SeriesKey
+			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(eps)})
+			continue
+		}
+		out = append(out, catalogEntry{Submission: it})
+	}
+
+	httpx.JSON(w, 200, map[string]any{"items": out, "total": len(out)})
 }
 
 func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) {
@@ -464,7 +506,42 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 	}
 	item.SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", item.ID)
 	item.PosterURL = resolvePosterFromNote(item.AdminNote)
-	httpx.JSON(w, 200, item)
+
+	var episodes []Submission
+	var nextEpisodeID uint
+	if item.Kind == "series" && strings.TrimSpace(item.SeriesKey) != "" {
+		if err := h.db.Where("status = ? AND kind = ? AND series_key = ?", "approved", "series", item.SeriesKey).
+			Order("season_number ASC, episode_number ASC, id ASC").
+			Find(&episodes).Error; err == nil {
+			for i := range episodes {
+				episodes[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", episodes[i].ID)
+				episodes[i].PosterURL = resolvePosterFromNote(episodes[i].AdminNote)
+				if episodes[i].PosterURL == "" {
+					episodes[i].PosterURL = item.PosterURL
+				}
+			}
+			for i := range episodes {
+				if episodes[i].ID == item.ID && i+1 < len(episodes) {
+					nextEpisodeID = episodes[i+1].ID
+					break
+				}
+			}
+		}
+	}
+
+	httpx.JSON(w, 200, map[string]any{
+		"id":              item.ID,
+		"kind":            item.Kind,
+		"series_key":      item.SeriesKey,
+		"season_number":   item.SeasonNumber,
+		"episode_number":  item.EpisodeNumber,
+		"title":           item.Title,
+		"caption":         item.Caption,
+		"source_url":      item.SourceURL,
+		"poster_url":      item.PosterURL,
+		"episodes":        episodes,
+		"next_episode_id": nextEpisodeID,
+	})
 }
 
 // StreamTelegramFile streams video bytes directly from Telegram Cloud (via Bot API getFile

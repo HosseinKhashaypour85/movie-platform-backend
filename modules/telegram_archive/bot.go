@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +26,46 @@ import (
 
 type editState struct {
 	SubID uint
-	Field string // "title", "desc", "poster"
+	Field string // "title", "desc", "poster", "episode"
+}
+
+var (
+	reSeasonEpEN = regexp.MustCompile(`(?i)s(\d{1,2})\s*e(\d{1,3})`)
+	reEpisodeFa  = regexp.MustCompile(`(?:قسمت|اپیزود|part|ep|e)\s*[:#\-]?\s*(\d{1,3})`)
+	reSeasonFa   = regexp.MustCompile(`(?:فصل|season|s)\s*[:#\-]?\s*(\d{1,2})`)
+	reStripEp    = regexp.MustCompile(`(?i)(?:فصل\s*\d+|قسمت\s*\d+|اپیزود\s*\d+|s\d{1,2}\s*e\d{1,3}|ep\.?\s*\d+|season\s*\d+|episode\s*\d+)`)
+)
+
+func parseSeriesMeta(title, caption string) (seriesKey string, season int, episode int) {
+	season = 1
+	episode = 0
+	combined := title + " " + caption
+	if m := reSeasonEpEN.FindStringSubmatch(combined); len(m) == 3 {
+		if s, err := strconv.Atoi(m[1]); err == nil && s > 0 {
+			season = s
+		}
+		if e, err := strconv.Atoi(m[2]); err == nil && e > 0 {
+			episode = e
+		}
+	} else {
+		if m := reSeasonFa.FindStringSubmatch(combined); len(m) == 2 {
+			if s, err := strconv.Atoi(m[1]); err == nil && s > 0 {
+				season = s
+			}
+		}
+		if m := reEpisodeFa.FindStringSubmatch(combined); len(m) == 2 {
+			if e, err := strconv.Atoi(m[1]); err == nil && e > 0 {
+				episode = e
+			}
+		}
+	}
+	clean := reStripEp.ReplaceAllString(title, "")
+	clean = strings.Trim(clean, " -–—|:،,.\t\n")
+	clean = strings.Join(strings.Fields(clean), " ")
+	if clean == "" {
+		clean = strings.TrimSpace(title)
+	}
+	return clean, season, episode
 }
 
 type Bot struct {
@@ -255,34 +295,177 @@ func confirmCardText(sub Submission) string {
 	if desc == "" {
 		desc = "—"
 	}
+	seriesLine := ""
+	if sub.Kind == "series" {
+		sk := strings.TrimSpace(sub.SeriesKey)
+		if sk == "" {
+			sk = sub.Title
+		}
+		sNum := sub.SeasonNumber
+		if sNum <= 0 {
+			sNum = 1
+		}
+		eNum := sub.EpisodeNumber
+		if eNum <= 0 {
+			eNum = 1
+		}
+		seriesLine = fmt.Sprintf("📺 سریال: %s (فصل %d، قسمت %d)\n", sk, sNum, eNum)
+	}
 	return fmt.Sprintf(
 		"📥 محتوای جدید دریافت شد!\nآیا از انتشار این محتوا روی سایت و اپلیکیشن اطمینان دارید؟\n\n"+
 			"🆔 شناسه: #%d\n"+
 			"📌 عنوان: %s\n"+
 			"📂 نوع محتوا: %s\n"+
+			"%s"+
 			"🖼 پوستر: %s\n"+
 			"📝 توضیحات: %s",
-		sub.ID, sub.Title, kindLabelFa(sub.Kind), posterStatus, desc,
+		sub.ID, sub.Title, kindLabelFa(sub.Kind), seriesLine, posterStatus, desc,
 	)
 }
 
-func confirmCardKeyboard(subID uint) map[string]any {
-	return map[string]any{
-		"inline_keyboard": [][]map[string]any{
-			{
-				{"text": "✅ تأیید و انتشار", "callback_data": fmt.Sprintf("pub:%d", subID)},
-				{"text": "❌ لغو و حذف", "callback_data": fmt.Sprintf("del:%d", subID)},
-			},
-			{
-				{"text": "✏️ ویرایش عنوان", "callback_data": fmt.Sprintf("edt_title:%d", subID)},
-				{"text": "🖼 تغییر پوستر", "callback_data": fmt.Sprintf("edt_poster:%d", subID)},
-			},
-			{
-				{"text": "📝 ویرایش توضیحات", "callback_data": fmt.Sprintf("edt_desc:%d", subID)},
-				{"text": "📂 تغییر نوع", "callback_data": fmt.Sprintf("edt_kind:%d", subID)},
-			},
+func confirmCardKeyboard(subID uint, kind string) map[string]any {
+	rows := [][]map[string]any{
+		{
+			{"text": "✅ تأیید و انتشار", "callback_data": fmt.Sprintf("pub:%d", subID)},
+			{"text": "❌ لغو و حذف", "callback_data": fmt.Sprintf("del:%d", subID)},
+		},
+		{
+			{"text": "✏️ ویرایش عنوان", "callback_data": fmt.Sprintf("edt_title:%d", subID)},
+			{"text": "🖼 تغییر پوستر", "callback_data": fmt.Sprintf("edt_poster:%d", subID)},
+		},
+		{
+			{"text": "📝 ویرایش توضیحات", "callback_data": fmt.Sprintf("edt_desc:%d", subID)},
+			{"text": "📂 تغییر نوع", "callback_data": fmt.Sprintf("edt_kind:%d", subID)},
 		},
 	}
+	if kind == "series" {
+		rows = append(rows, []map[string]any{
+			{"text": "🔢 انتخاب سریال / شماره قسمت", "callback_data": fmt.Sprintf("edt_ep:%d", subID)},
+		})
+	}
+	return map[string]any{"inline_keyboard": rows}
+}
+
+type existingSeriesSummary struct {
+	SampleID   uint
+	SeriesKey  string
+	MaxSeason  int
+	MaxEpisode int
+	Poster     string
+}
+
+func (b *Bot) listExistingSeries(excludeSubID uint) []existingSeriesSummary {
+	var subs []Submission
+	_ = b.db.Where("kind = ? AND series_key <> '' AND id <> ? AND status IN ?", "series", excludeSubID, []string{"approved", "pending"}).
+		Order("id DESC").
+		Limit(200).
+		Find(&subs).Error
+
+	byKey := make(map[string]*existingSeriesSummary)
+	var order []string
+	for _, s := range subs {
+		key := strings.TrimSpace(s.SeriesKey)
+		if key == "" {
+			continue
+		}
+		entry, ok := byKey[key]
+		if !ok {
+			entry = &existingSeriesSummary{
+				SampleID:   s.ID,
+				SeriesKey:  key,
+				MaxSeason:  s.SeasonNumber,
+				MaxEpisode: s.EpisodeNumber,
+				Poster:     resolvePosterFromNote(s.AdminNote),
+			}
+			byKey[key] = entry
+			order = append(order, key)
+		} else {
+			if s.SeasonNumber > entry.MaxSeason || (s.SeasonNumber == entry.MaxSeason && s.EpisodeNumber > entry.MaxEpisode) {
+				entry.MaxSeason = s.SeasonNumber
+				entry.MaxEpisode = s.EpisodeNumber
+			}
+			if entry.Poster == "" {
+				entry.Poster = resolvePosterFromNote(s.AdminNote)
+			}
+		}
+	}
+	out := make([]existingSeriesSummary, 0, len(order))
+	for _, k := range order {
+		if len(out) >= 6 {
+			break
+		}
+		out = append(out, *byKey[k])
+	}
+	return out
+}
+
+func (b *Bot) seriesPickerKeyboard(subID uint) (string, map[string]any) {
+	existing := b.listExistingSeries(subID)
+	rows := make([][]map[string]any, 0, len(existing)+3)
+	for _, s := range existing {
+		nextEp := s.MaxEpisode + 1
+		if nextEp <= 0 {
+			nextEp = 1
+		}
+		sec := s.MaxSeason
+		if sec <= 0 {
+			sec = 1
+		}
+		rows = append(rows, []map[string]any{
+			{
+				"text":          fmt.Sprintf("📺 %s ← افزودن به فصل %d قسمت %d", s.SeriesKey, sec, nextEp),
+				"callback_data": fmt.Sprintf("attach_s:%d:%d", subID, s.SampleID),
+			},
+		})
+	}
+	rows = append(rows,
+		[]map[string]any{
+			{"text": "🔢 وارد کردن دستی شماره قسمت", "callback_data": fmt.Sprintf("manual_ep:%d", subID)},
+		},
+		[]map[string]any{
+			{"text": "➕ سریال جدید (فصل ۱ قسمت ۱)", "callback_data": fmt.Sprintf("new_s:%d", subID)},
+			{"text": "🔙 بازگشت", "callback_data": fmt.Sprintf("back:%d", subID)},
+		},
+	)
+
+	prompt := "📺 این ویدیو به کدام سریال و کدام قسمت اضافه شود؟\n(اگر قبلاً قسمت‌های قبلی آن را فرستاده‌اید، از لیست زیر انتخاب کنید تا خودکار قسمت بعدی ثبت شود:)"
+	return prompt, map[string]any{"inline_keyboard": rows}
+}
+
+func (b *Bot) autoFillSeriesInfo(sub *Submission) {
+	if sub.Kind != "series" {
+		return
+	}
+	sk, sNum, eNum := parseSeriesMeta(sub.Title, sub.Caption)
+	if sk == "" {
+		sk = sub.Title
+	}
+	// Check if a series with a matching name already exists in DB
+	existing := b.listExistingSeries(sub.ID)
+	for _, ex := range existing {
+		if strings.EqualFold(ex.SeriesKey, sk) || strings.Contains(strings.ToLower(sk), strings.ToLower(ex.SeriesKey)) || strings.Contains(strings.ToLower(ex.SeriesKey), strings.ToLower(sk)) {
+			sk = ex.SeriesKey
+			if sNum <= 1 && ex.MaxSeason > 1 {
+				sNum = ex.MaxSeason
+			}
+			if eNum <= 0 {
+				eNum = ex.MaxEpisode + 1
+			}
+			if resolvePosterFromNote(sub.AdminNote) == "" && ex.Poster != "" {
+				sub.AdminNote = ex.Poster
+			}
+			break
+		}
+	}
+	if sNum <= 0 {
+		sNum = 1
+	}
+	if eNum <= 0 {
+		eNum = 1
+	}
+	sub.SeriesKey = sk
+	sub.SeasonNumber = sNum
+	sub.EpisodeNumber = eNum
 }
 
 func kindPickerKeyboard(subID uint) map[string]any {
@@ -305,7 +488,7 @@ func kindPickerKeyboard(subID uint) map[string]any {
 
 func (b *Bot) notifyAdminsForConfirm(ctx context.Context, sub Submission) {
 	text := confirmCardText(sub)
-	kb := confirmCardKeyboard(sub.ID)
+	kb := confirmCardKeyboard(sub.ID, sub.Kind)
 	for adminID := range b.cfg.AdminIDs {
 		_ = b.sendMessageWithMarkup(ctx, adminID, text, kb)
 	}
@@ -418,6 +601,7 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 		FileType:       fileType,
 		Status:         "pending",
 	}
+	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
 		if !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
@@ -519,17 +703,115 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		if newKind != "movie" && newKind != "series" && newKind != "music" && newKind != "book" {
 			return
 		}
-		_ = b.db.Model(&sub).Update("kind", newKind).Error
 		sub.Kind = newKind
+		updates := map[string]any{"kind": newKind}
+		if newKind == "series" {
+			b.autoFillSeriesInfo(&sub)
+			updates["series_key"] = sub.SeriesKey
+			updates["season_number"] = sub.SeasonNumber
+			updates["episode_number"] = sub.EpisodeNumber
+			if sub.AdminNote != "" {
+				updates["admin_note"] = sub.AdminNote
+			}
+		}
+		_ = b.db.Model(&sub).Updates(updates).Error
 		b.answerCallback(ctx, cq.ID, "نوع تغییر کرد ✅")
 		if msgID > 0 {
-			_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID))
+			if newKind == "series" {
+				prompt, kb := b.seriesPickerKeyboard(sub.ID)
+				_ = b.editMessageText(ctx, chatID, msgID, prompt, kb)
+			} else {
+				_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
+			}
 		}
+
+	case "edt_ep":
+		b.answerCallback(ctx, cq.ID, "سریال و قسمت را انتخاب کنید")
+		if msgID > 0 {
+			prompt, kb := b.seriesPickerKeyboard(sub.ID)
+			_ = b.editMessageText(ctx, chatID, msgID, prompt, kb)
+		}
+
+	case "attach_s":
+		if len(parts) < 3 {
+			return
+		}
+		sampleID64, err := strconv.ParseUint(parts[2], 10, 64)
+		if err != nil || sampleID64 == 0 {
+			return
+		}
+		var sample Submission
+		if err := b.db.First(&sample, uint(sampleID64)).Error; err != nil || strings.TrimSpace(sample.SeriesKey) == "" {
+			b.answerCallback(ctx, cq.ID, "سریال یافت نشد")
+			return
+		}
+		// Find highest season/episode for this series_key
+		var latest Submission
+		_ = b.db.Where("kind = ? AND series_key = ? AND id <> ?", "series", sample.SeriesKey, sub.ID).
+			Order("season_number DESC, episode_number DESC").
+			First(&latest).Error
+		sNum := latest.SeasonNumber
+		if sNum <= 0 {
+			sNum = 1
+		}
+		eNum := latest.EpisodeNumber + 1
+		if eNum <= 0 {
+			eNum = 1
+		}
+		updates := map[string]any{
+			"kind":           "series",
+			"series_key":     sample.SeriesKey,
+			"season_number":  sNum,
+			"episode_number": eNum,
+			"title":          fmt.Sprintf("%s - فصل %d قسمت %d", sample.SeriesKey, sNum, eNum),
+		}
+		if resolvePosterFromNote(sub.AdminNote) == "" {
+			if p := resolvePosterFromNote(sample.AdminNote); p != "" {
+				updates["admin_note"] = p
+				sub.AdminNote = p
+			}
+		}
+		_ = b.db.Model(&sub).Updates(updates).Error
+		sub.Kind = "series"
+		sub.SeriesKey = sample.SeriesKey
+		sub.SeasonNumber = sNum
+		sub.EpisodeNumber = eNum
+		sub.Title = updates["title"].(string)
+		b.answerCallback(ctx, cq.ID, fmt.Sprintf("به قسمت %d اضافه شد ✅", eNum))
+		if msgID > 0 {
+			_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
+		}
+
+	case "new_s":
+		sk, _, _ := parseSeriesMeta(sub.Title, sub.Caption)
+		if sk == "" {
+			sk = sub.Title
+		}
+		updates := map[string]any{
+			"kind":           "series",
+			"series_key":     sk,
+			"season_number":  1,
+			"episode_number": 1,
+		}
+		_ = b.db.Model(&sub).Updates(updates).Error
+		sub.Kind = "series"
+		sub.SeriesKey = sk
+		sub.SeasonNumber = 1
+		sub.EpisodeNumber = 1
+		b.answerCallback(ctx, cq.ID, "سریال جدید (قسمت ۱) ثبت شد ✅")
+		if msgID > 0 {
+			_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
+		}
+
+	case "manual_ep":
+		b.setEditState(userID, editState{SubID: subID, Field: "episode"})
+		b.answerCallback(ctx, cq.ID, "شماره قسمت را بفرستید")
+		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("🔢 شماره قسمت را بفرستید (مثلاً: 3 یا فصل 1 قسمت 3 یا 2-5) برای #%d:", sub.ID))
 
 	case "back":
 		b.answerCallback(ctx, cq.ID, "")
 		if msgID > 0 {
-			_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID))
+			_ = b.editMessageText(ctx, chatID, msgID, confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 		}
 	}
 }
@@ -705,10 +987,18 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				_ = b.sendMessage(ctx, chatID, "لطفاً عنوان متنی ارسال کنید.")
 				return
 			}
-			_ = b.db.Model(&sub).Update("title", text).Error
+			updates := map[string]any{"title": text}
 			sub.Title = text
+			if sub.Kind == "series" {
+				sk, _, _ := parseSeriesMeta(text, "")
+				if sk != "" {
+					updates["series_key"] = sk
+					sub.SeriesKey = sk
+				}
+			}
+			_ = b.db.Model(&sub).Updates(updates).Error
 			b.clearEditState(userID)
-			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ عنوان به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID))
+			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ عنوان به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 
 		case "desc":
@@ -719,7 +1009,53 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			_ = b.db.Model(&sub).Update("caption", text).Error
 			sub.Caption = text
 			b.clearEditState(userID)
-			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ توضیحات به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID))
+			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ توضیحات به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
+			return
+
+		case "episode":
+			sNum := sub.SeasonNumber
+			if sNum <= 0 {
+				sNum = 1
+			}
+			eNum := 0
+			cleanText := strings.TrimSpace(text)
+			if n, err := strconv.Atoi(cleanText); err == nil && n > 0 {
+				eNum = n
+			} else if pair := strings.Split(cleanText, "-"); len(pair) == 2 {
+				if s, err1 := strconv.Atoi(strings.TrimSpace(pair[0])); err1 == nil && s > 0 {
+					if e, err2 := strconv.Atoi(strings.TrimSpace(pair[1])); err2 == nil && e > 0 {
+						sNum, eNum = s, e
+					}
+				}
+			} else {
+				_, ps, pe := parseSeriesMeta("", cleanText)
+				if pe > 0 {
+					sNum, eNum = ps, pe
+				}
+			}
+			if eNum <= 0 {
+				_ = b.sendMessage(ctx, chatID, "لطفاً یک عدد معتبر (مثلاً 3 یا 1-3) ارسال کنید.")
+				return
+			}
+			sk := strings.TrimSpace(sub.SeriesKey)
+			if sk == "" {
+				sk = sub.Title
+			}
+			newTitle := fmt.Sprintf("%s - فصل %d قسمت %d", sk, sNum, eNum)
+			_ = b.db.Model(&sub).Updates(map[string]any{
+				"kind":           "series",
+				"series_key":     sk,
+				"season_number":  sNum,
+				"episode_number": eNum,
+				"title":          newTitle,
+			}).Error
+			sub.Kind = "series"
+			sub.SeriesKey = sk
+			sub.SeasonNumber = sNum
+			sub.EpisodeNumber = eNum
+			sub.Title = newTitle
+			b.clearEditState(userID)
+			_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ فصل %d، قسمت %d ثبت شد!\n\n", sNum, eNum)+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 
 		case "poster":
@@ -741,7 +1077,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			_ = b.db.Model(&sub).Update("admin_note", posterURL).Error
 			sub.AdminNote = posterURL
 			b.clearEditState(userID)
-			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ پوستر جدید ذخیره شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID))
+			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ پوستر جدید ذخیره شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 		}
 	}
@@ -771,6 +1107,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		FileType:       fileType,
 		Status:         "pending",
 	}
+	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
@@ -789,7 +1126,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		submission.SourceURL = streamPath
 	}
 
-	_ = b.sendMessageWithMarkup(ctx, chatID, confirmCardText(submission), confirmCardKeyboard(submission.ID))
+	_ = b.sendMessageWithMarkup(ctx, chatID, confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))
 }
 
 func extractFile(msg *Message) (string, string, string) {
