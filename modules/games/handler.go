@@ -41,36 +41,48 @@ type gmFeedItem struct {
 }
 
 type consoleClassicDef struct {
-	ArchiveID   string
+	Slug        string
 	Title       string
 	Genre       string
 	Description string
+	PlayURL     string
+	ThumbURL    string
 }
 
-// Verified official Internet Archive playable console/DOS/arcade classics (all 200 OK, iframe-embeddable).
+// Verified playable GTA (FivePlay Web) & Console/DOS/Arcade classics (Internet Archive) — all 200 OK, iframe-embeddable.
 var curatedConsoleClassics = []consoleClassicDef{
-	{ArchiveID: "psx_gta", Title: "Grand Theft Auto (PS1)", Genre: "console", Description: "نسخه کلاسیک پلی‌استیشن ۱ بازی محبوب GTA با اجرای مستقیم روی مرورگر"},
-	{ArchiveID: "psx_gta2", Title: "Grand Theft Auto 2 (PS1)", Genre: "console", Description: "نسخه دوم بازی GTA برای کنسول پلی‌استیشن ۱"},
-	{ArchiveID: "grand-theft-auto-1997-dma-design", Title: "Grand Theft Auto (1997 Classic)", Genre: "console", Description: "نسخه کلاسیک ۱۹۹۷ بازی GTA (DMA Design)"},
-	{ArchiveID: "grand_theft-auto-advance", Title: "Grand Theft Auto Advance (GBA)", Genre: "console", Description: "نسخه کنسول دستی Game Boy Advance بازی GTA"},
-	{ArchiveID: "msdos_The_Need_for_Speed_-_Special_Edition_1996", Title: "The Need for Speed: Special Edition", Genre: "racing", Description: "مسابقه اتومبیل‌رانی کلاسیک نید فور اسپید نسخه ویژه"},
-	{ArchiveID: "arcade_tekken", Title: "Tekken (Arcade / PS1)", Genre: "fighting", Description: "بازی مبارزه‌ای محبوب تیکن نسخه آرکید و کنسول"},
-	{ArchiveID: "arcade_mk4", Title: "Mortal Kombat 4", Genre: "fighting", Description: "مورتال کمبت ۴ کلاسیک با اجرای مستقیم"},
-	{ArchiveID: "arcade_umk3", Title: "Ultimate Mortal Kombat 3", Genre: "fighting", Description: "نسخه آلتیمیت مورتال کمبت ۳ کنسول و آرکید"},
-	{ArchiveID: "msdos_Mortal_Kombat_1993", Title: "Mortal Kombat (Classic)", Genre: "fighting", Description: "نسخه اول و خاطره‌انگیز مورتال کمبت"},
-	{ArchiveID: "arcade_mslug", Title: "Metal Slug", Genre: "action", Description: "متال اسلاگ (سرباز کوچولو) نسخه آرکید نئو-جئو"},
-	{ArchiveID: "arcade_mslug3", Title: "Metal Slug 3", Genre: "action", Description: "متال اسلاگ ۳ یکی از بهترین بازی‌های اکشن کلاسیک"},
-	{ArchiveID: "msdos_DOOM_1993", Title: "DOOM (1993)", Genre: "shooting", Description: "بازی افسانه‌ای دوم با اجرای آنلاین"},
-	{ArchiveID: "msdos_Quake_1996", Title: "Quake (1996)", Genre: "shooting", Description: "تیراندازی اول شخص کلاسیک کویک"},
-	{ArchiveID: "DUKE3D_DOS", Title: "Duke Nukem 3D", Genre: "shooting", Description: "بازی اکشن کلاسیک دوک نوکم ۳ بعدی"},
-	{ArchiveID: "msdos_Wolfenstein_3D_1992", Title: "Wolfenstein 3D", Genre: "shooting", Description: "ولفنشتاین ۳ بعدی کلاسیک"},
-	{ArchiveID: "tomb_raider_1996", Title: "Tomb Raider (1996)", Genre: "adventure", Description: "مقبره‌نورد کلاسیک (لارا کرافت)"},
-	{ArchiveID: "msdos_Prince_of_Persia_1990", Title: "Prince of Persia (1990)", Genre: "platform", Description: "شاهزاده ایرانی کلاسیک ۱۹۹۰"},
-	{ArchiveID: "msdos_Super_Mario_World_DX_2002", Title: "Super Mario World DX", Genre: "platform", Description: "سوپر ماریو ورد کلاسیک کنسولی"},
-	{ArchiveID: "msdos_Disneys_Aladdin_1994", Title: "Disney's Aladdin", Genre: "platform", Description: "بازی خاطره‌انگیز علاءالدین کنسول سگا و داس"},
-	{ArchiveID: "msdos_The_Lion_King_1994", Title: "The Lion King", Genre: "platform", Description: "شیرشاه کلاسیک کنسولی"},
-	{ArchiveID: "msdos_Contra_1988", Title: "Contra", Genre: "action", Description: "بازی نوستالژیک کونترا"},
-	{ArchiveID: "msdos_Pac-Man_1983", Title: "Pac-Man", Genre: "arcade", Description: "پک‌من کلاسیک"},
+	// FivePlay GTA Series
+	{Slug: "fiveplay-gta5-v2", Title: "Grand Theft Auto V (GTA 5)", Genre: "console", Description: "اجرای مستقیم جی تی ای ۵ در مرورگر و اپلیکیشن با گرافیک WebGPU و ذخیره بازی", PlayURL: "https://v2.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gta5.jpg"},
+	{Slug: "fiveplay-gta5-mp", Title: "Grand Theft Auto V Online (Multiplayer)", Genre: "console", Description: "نسخه آنلاین و چندنفره جی تی ای ۵ مستقیم روی مرورگر", PlayURL: "https://v4.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gta5.jpg"},
+	{Slug: "fiveplay-gta5-classic", Title: "Grand Theft Auto V (Classic WebGL)", Genre: "console", Description: "نسخه سبک‌تر جی تی ای ۵ مناسب گوشی و سیستم‌های متوسط", PlayURL: "https://fiveplay.lol/v1.html", ThumbURL: "https://fiveplay.lol/beta/img/gta5.jpg"},
+	{Slug: "fiveplay-gta4", Title: "Grand Theft Auto IV (GTA 4)", Genre: "console", Description: "جی تی ای ۴ (لیبرتی سیتی) با اجرای مستقیم آنلاین", PlayURL: "https://gta4.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gta4.jpg"},
+	{Slug: "fiveplay-gtasa", Title: "Grand Theft Auto: San Andreas", Genre: "console", Description: "جی تی ای سن آندریاس خاطره‌انگیز با اجرای مستقیم آنلاین", PlayURL: "https://gtasa.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gtasa.jpg"},
+	{Slug: "fiveplay-gtavc", Title: "Grand Theft Auto: Vice City", Genre: "console", Description: "جی تی ای وایس سیتی کلاسیک با اجرای مستقیم", PlayURL: "https://vc.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gtavc.png"},
+	{Slug: "fiveplay-gta3", Title: "Grand Theft Auto III (GTA 3)", Genre: "console", Description: "جی تی ای ۳ نسخه وب با اجرای مستقیم بدون نصب", PlayURL: "https://gta3.fiveplay.lol/", ThumbURL: "https://fiveplay.lol/beta/img/gta3.png"},
+
+	// Internet Archive Console / DOS / Arcade Classics
+	{Slug: "psx_gta", Title: "Grand Theft Auto (PS1)", Genre: "console", Description: "نسخه کلاسیک پلی‌استیشن ۱ بازی محبوب GTA با اجرای مستقیم روی مرورگر"},
+	{Slug: "psx_gta2", Title: "Grand Theft Auto 2 (PS1)", Genre: "console", Description: "نسخه دوم بازی GTA برای کنسول پلی‌استیشن ۱"},
+	{Slug: "grand-theft-auto-1997-dma-design", Title: "Grand Theft Auto (1997 Classic)", Genre: "console", Description: "نسخه کلاسیک ۱۹۹۷ بازی GTA (DMA Design)"},
+	{Slug: "grand_theft-auto-advance", Title: "Grand Theft Auto Advance (GBA)", Genre: "console", Description: "نسخه کنسول دستی Game Boy Advance بازی GTA"},
+	{Slug: "msdos_The_Need_for_Speed_-_Special_Edition_1996", Title: "The Need for Speed: Special Edition", Genre: "racing", Description: "مسابقه اتومبیل‌رانی کلاسیک نید فور اسپید نسخه ویژه"},
+	{Slug: "arcade_tekken", Title: "Tekken (Arcade / PS1)", Genre: "fighting", Description: "بازی مبارزه‌ای محبوب تیکن نسخه آرکید و کنسول"},
+	{Slug: "arcade_mk4", Title: "Mortal Kombat 4", Genre: "fighting", Description: "مورتال کمبت ۴ کلاسیک با اجرای مستقیم"},
+	{Slug: "arcade_umk3", Title: "Ultimate Mortal Kombat 3", Genre: "fighting", Description: "نسخه آلتیمیت مورتال کمبت ۳ کنسول و آرکید"},
+	{Slug: "msdos_Mortal_Kombat_1993", Title: "Mortal Kombat (Classic)", Genre: "fighting", Description: "نسخه اول و خاطره‌انگیز مورتال کمبت"},
+	{Slug: "arcade_mslug", Title: "Metal Slug", Genre: "action", Description: "متال اسلاگ (سرباز کوچولو) نسخه آرکید نئو-جئو"},
+	{Slug: "arcade_mslug3", Title: "Metal Slug 3", Genre: "action", Description: "متال اسلاگ ۳ یکی از بهترین بازی‌های اکشن کلاسیک"},
+	{Slug: "msdos_DOOM_1993", Title: "DOOM (1993)", Genre: "shooting", Description: "بازی افسانه‌ای دوم با اجرای آنلاین"},
+	{Slug: "msdos_Quake_1996", Title: "Quake (1996)", Genre: "shooting", Description: "تیراندازی اول شخص کلاسیک کویک"},
+	{Slug: "DUKE3D_DOS", Title: "Duke Nukem 3D", Genre: "shooting", Description: "بازی اکشن کلاسیک دوک نوکم ۳ بعدی"},
+	{Slug: "msdos_Wolfenstein_3D_1992", Title: "Wolfenstein 3D", Genre: "shooting", Description: "ولفنشتاین ۳ بعدی کلاسیک"},
+	{Slug: "tomb_raider_1996", Title: "Tomb Raider (1996)", Genre: "adventure", Description: "مقبره‌نورد کلاسیک (لارا کرافت)"},
+	{Slug: "msdos_Prince_of_Persia_1990", Title: "Prince of Persia (1990)", Genre: "platform", Description: "شاهزاده ایرانی کلاسیک ۱۹۹۰"},
+	{Slug: "msdos_Super_Mario_World_DX_2002", Title: "Super Mario World DX", Genre: "platform", Description: "سوپر ماریو ورد کلاسیک کنسولی"},
+	{Slug: "msdos_Disneys_Aladdin_1994", Title: "Disney's Aladdin", Genre: "platform", Description: "بازی خاطره‌انگیز علاءالدین کنسول سگا و داس"},
+	{Slug: "msdos_The_Lion_King_1994", Title: "The Lion King", Genre: "platform", Description: "شیرشاه کلاسیک کنسولی"},
+	{Slug: "msdos_Contra_1988", Title: "Contra", Genre: "action", Description: "بازی نوستالژیک کونترا"},
+	{Slug: "msdos_Pac-Man_1983", Title: "Pac-Man", Genre: "arcade", Description: "پک‌من کلاسیک"},
 }
 
 type Handler struct {
@@ -121,7 +133,9 @@ func isAllowedThumbHost(host string) bool {
 		strings.HasSuffix(h, ".gamemonetize.com") ||
 		strings.HasSuffix(h, ".gamemonetize.co") ||
 		h == "archive.org" ||
-		strings.HasSuffix(h, ".archive.org")
+		strings.HasSuffix(h, ".archive.org") ||
+		h == "fiveplay.lol" ||
+		strings.HasSuffix(h, ".fiveplay.lol")
 }
 
 func proxiedThumbURL(raw string) string {
@@ -192,9 +206,17 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 		"featured": true,
 	}
 
-	// 1. Add verified GTA & Console/Retro Classics first so they are prominently accessible.
+	// 1. Add verified GTA (FivePlay) & Console/Retro Classics first so they are prominently accessible.
 	for _, c := range curatedConsoleClassics {
-		slug := c.ArchiveID
+		slug := c.Slug
+		playURL := c.PlayURL
+		if playURL == "" {
+			playURL = "https://archive.org/embed/" + slug
+		}
+		thumbURL := c.ThumbURL
+		if thumbURL == "" {
+			thumbURL = "https://archive.org/services/img/" + slug
+		}
 		g := Game{
 			ID:           "console/" + slug,
 			Kind:         "console",
@@ -202,8 +224,8 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 			Title:        c.Title,
 			Description:  c.Description,
 			Genre:        c.Genre,
-			ThumbnailURL: proxiedThumbURL("https://archive.org/services/img/" + slug),
-			PlayURL:      "https://archive.org/embed/" + slug,
+			ThumbnailURL: proxiedThumbURL(thumbURL),
+			PlayURL:      playURL,
 			DeepLink:     "gateplay://game/console/" + slug,
 		}
 		list = append(list, g)
