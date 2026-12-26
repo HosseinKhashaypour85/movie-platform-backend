@@ -91,6 +91,16 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 func RegisterProxyRoutes(r chi.Router, h *Handler) {
 	r.Get("/games/thumb", h.ProxyThumb)
 	r.Get("/games/static/*", h.ProxyStatic)
+	r.Get("/games/proxy/{host}/*", h.ProxyHost)
+	r.Get("/games/proxy/{host}", h.ProxyHost)
+}
+
+func isAllowedQuenqHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || strings.ContainsAny(h, "/\\@: ") {
+		return false
+	}
+	return h == "quenq.com" || strings.HasSuffix(h, ".quenq.com")
 }
 
 func cleanText(raw string) string {
@@ -106,14 +116,15 @@ func proxiedThumbURL(raw string) string {
 	return "/api/v1/games/thumb?url=" + url.QueryEscape(raw)
 }
 
-func proxiedStaticURL(raw string) string {
+func proxiedGameURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
 	}
-	if strings.EqualFold(u.Host, "static.quenq.com") {
+	host := strings.ToLower(u.Host)
+	if isAllowedQuenqHost(host) {
 		p := strings.TrimPrefix(u.Path, "/")
-		out := "/api/v1/games/static/" + p
+		out := "/api/v1/games/proxy/" + host + "/" + p
 		if u.RawQuery != "" {
 			out += "?" + u.RawQuery
 		}
@@ -216,7 +227,7 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 			}
 			thumb := bg
 			if thumb != "" && !strings.HasPrefix(thumb, "http") {
-				thumb = "https://quenq.com/arcade/" + strings.TrimPrefix(thumb, "/")
+				thumb = "https://static.quenq.com/" + strings.TrimPrefix(thumb, "/")
 			}
 			g := Game{
 				ID:           "arcade/" + slug,
@@ -226,7 +237,7 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 				Description:  "بازی آنلاین آرکید",
 				Genre:        genre,
 				ThumbnailURL: proxiedThumbURL(thumb),
-				PlayURL:      fmt.Sprintf("/api/v1/games/static/games/%s/", slug),
+				PlayURL:      fmt.Sprintf("/api/v1/games/proxy/static.quenq.com/games/%s/", slug),
 				DeepLink:     fmt.Sprintf("gateplay://game/arcade/%s", slug),
 			}
 			if _, exists := byID[g.ID]; !exists {
@@ -278,7 +289,7 @@ func (h *Handler) resolvePlayURL(ctx context.Context, g Game) string {
 		if m := reIframeSrc.FindStringSubmatch(pageHTML); len(m) > 1 {
 			src := strings.TrimSpace(html.UnescapeString(m[1]))
 			if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
-				proxied := proxiedStaticURL(src)
+				proxied := proxiedGameURL(src)
 				h.playMu.Lock()
 				h.playCache[g.ID] = proxied
 				h.playMu.Unlock()
@@ -359,11 +370,11 @@ func (h *Handler) GetGame(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 
 	if !ok {
-		thumb := fmt.Sprintf("https://quenq.com/arcade/thumbnails/%s.jpg", slug)
-		play := fmt.Sprintf("/api/v1/games/static/games/%s/", slug)
+		thumb := fmt.Sprintf("https://static.quenq.com/thumbnails/%s.jpg", slug)
+		play := fmt.Sprintf("/api/v1/games/proxy/static.quenq.com/games/%s/", slug)
 		if kind == "apps" {
 			thumb = fmt.Sprintf("https://quenq.com/apps/%s/og.jpg", slug)
-			play = fmt.Sprintf("/api/v1/games/static/apps/%s/app.html", slug)
+			play = fmt.Sprintf("/api/v1/games/proxy/static.quenq.com/apps/%s/app.html", slug)
 		}
 		g = Game{
 			ID:           id,
@@ -411,12 +422,25 @@ func (h *Handler) ProxyThumb(w http.ResponseWriter, r *http.Request) {
 
 // ProxyStatic proxies static.quenq.com game assets through Xray core.
 func (h *Handler) ProxyStatic(w http.ResponseWriter, r *http.Request) {
-	assetPath := chi.URLParam(r, "*")
-	if assetPath == "" || strings.Contains(assetPath, "..") {
+	h.proxyQuenqAsset(w, r, "static.quenq.com", chi.URLParam(r, "*"))
+}
+
+// ProxyHost proxies any *.quenq.com game subdomain (iii.quenq.com, vc.quenq.com, san.quenq.com, xp.quenq.com, static.quenq.com) via Xray.
+func (h *Handler) ProxyHost(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "host")))
+	if !isAllowedQuenqHost(host) {
+		httpx.Error(w, http.StatusBadRequest, "invalid_host", "unsupported game host")
+		return
+	}
+	h.proxyQuenqAsset(w, r, host, chi.URLParam(r, "*"))
+}
+
+func (h *Handler) proxyQuenqAsset(w http.ResponseWriter, r *http.Request, host, assetPath string) {
+	if strings.Contains(assetPath, "..") {
 		httpx.Error(w, http.StatusBadRequest, "invalid_path", "invalid game asset path")
 		return
 	}
-	target := "https://static.quenq.com/" + strings.TrimPrefix(assetPath, "/")
+	target := "https://" + host + "/" + strings.TrimPrefix(assetPath, "/")
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
@@ -459,10 +483,11 @@ func (h *Handler) ProxyStatic(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadGateway, "upstream_error", "failed reading game page")
 			return
 		}
-		// Rewrite root-relative paths so scripts/assets continue routing through Xray proxy.
-		body = bytes.ReplaceAll(body, []byte(`src="/`), []byte(`src="/api/v1/games/static/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/`), []byte(`href="/api/v1/games/static/`))
-		body = bytes.ReplaceAll(body, []byte(`https://static.quenq.com/`), []byte(`/api/v1/games/static/`))
+		prefix := "/api/v1/games/proxy/" + host + "/"
+		body = bytes.ReplaceAll(body, []byte(`src="/`), []byte(`src="`+prefix))
+		body = bytes.ReplaceAll(body, []byte(`href="/`), []byte(`href="`+prefix))
+		body = bytes.ReplaceAll(body, []byte(`https://static.quenq.com/`), []byte(`/api/v1/games/proxy/static.quenq.com/`))
+		body = bytes.ReplaceAll(body, []byte(`https://`+host+`/`), []byte(prefix))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
 		return
