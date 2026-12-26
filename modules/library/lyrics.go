@@ -17,7 +17,13 @@ import (
 )
 
 var (
-	reStripNoise    = regexp.MustCompile(`(?is)<(script|style|noscript|svg|nav|header|footer|aside|form|iframe)[^>]*>.*?</\1>`)
+	reStripScript   = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+	reStripStyle    = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
+	reStripNav      = regexp.MustCompile(`(?is)<nav[^>]*>.*?</nav>`)
+	reStripHeader   = regexp.MustCompile(`(?is)<header[^>]*>.*?</header>`)
+	reStripFooter   = regexp.MustCompile(`(?is)<footer[^>]*>.*?</footer>`)
+	reStripAside    = regexp.MustCompile(`(?is)<aside[^>]*>.*?</aside>`)
+	reStripSVG      = regexp.MustCompile(`(?is)<svg[^>]*>.*?</svg>`)
 	reLyricsBlock   = regexp.MustCompile(`(?is)<div[^>]*(?:data-lyrics-container="true"|class="[^"]*(?:lyrics|lyric|matn|song-text|track-lyrics)[^"]*"|id="[^"]*(?:lyrics|lyric|matn)[^"]*")[^>]*>(.*?)</div>`)
 	reArticleBlock  = regexp.MustCompile(`(?is)<(?:article|div[^>]*class="[^"]*(?:entry-content|post-content|content-text)[^"]*")[^>]*>(.*?)</(?:article|div)>`)
 	reLineBreakTags = regexp.MustCompile(`(?i)<\s*(?:br|/p|/div|/li|/h[1-6])\s*/?>`)
@@ -41,7 +47,10 @@ func newLyricsHTTPClient(useProxy bool) *http.Client {
 }
 
 func extractLyricsFromHTML(rawHTML string) string {
-	cleaned := reStripNoise.ReplaceAllString(rawHTML, "\n")
+	cleaned := rawHTML
+	for _, re := range []*regexp.Regexp{reStripScript, reStripStyle, reStripNav, reStripHeader, reStripFooter, reStripAside, reStripSVG} {
+		cleaned = re.ReplaceAllString(cleaned, "\n")
+	}
 
 	var candidates []string
 	for _, m := range reLyricsBlock.FindAllStringSubmatch(cleaned, -1) {
