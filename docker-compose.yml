@@ -63,6 +63,7 @@ services:
   api:
     image: movie-platform-backend:latest
     container_name: movie_platform_api
+    user: "101:101"
     restart: unless-stopped
     depends_on:
       mysql:

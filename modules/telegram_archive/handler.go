@@ -422,7 +422,7 @@ func (h *Handler) DeleteSubmission(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
 	var items []Submission
-	if err := h.db.Where("status = ? AND (telegram_file_id <> '' OR source_url <> '')", "approved").
+	if err := h.db.Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
 		Order("created_at DESC").
 		Limit(100).
 		Find(&items).Error; err != nil {
@@ -503,7 +503,25 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 				httpx.Error(w, 502, "telegram_file_unavailable", "Telegram local file stat failed")
 				return
 			}
-			w.Header().Set("Content-Type", "video/mp4")
+			ct := "video/mp4"
+			ext := strings.ToLower(filepath.Ext(cleanPath))
+			switch {
+			case item.Kind == "music" || ext == ".mp3":
+				ct = "audio/mpeg"
+			case ext == ".m4a":
+				ct = "audio/mp4"
+			case ext == ".ogg":
+				ct = "audio/ogg"
+			case ext == ".wav":
+				ct = "audio/wav"
+			case ext == ".flac":
+				ct = "audio/flac"
+			case item.Kind == "book" && ext == ".epub":
+				ct = "application/epub+zip"
+			case item.Kind == "book" || ext == ".pdf":
+				ct = "application/pdf"
+			}
+			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Cache-Control", "no-store")
 			http.ServeContent(w, r, filepath.Base(cleanPath), st.ModTime(), f)
 			return
