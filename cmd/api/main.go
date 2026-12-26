@@ -175,9 +175,11 @@ func main() {
 	})
 
 	router.Route("/api/v1", func(r chi.Router) {
-		// Large file uploads (PDF/EPUB/MP3/Covers up to 150MB) & static/game proxy without 1MB/15s limit.
+		// Long-lived streaming, large uploads, and Xray proxy routes without 1MB/15s limit.
 		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
 		games.RegisterProxyRoutes(r, gamesHandler)
+		livetv.RegisterPublicRoutes(r, liveTvHandler)
+		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
 
 		r.Group(func(std chi.Router) {
 			std.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))
@@ -186,8 +188,6 @@ func main() {
 			ads.RegisterPublicRoutes(std, adsHandler)
 			media.RegisterPublicRoutes(std, mediaHandler)
 			engagement.RegisterPublicRoutes(std, engagementHandler)
-			livetv.RegisterPublicRoutes(std, liveTvHandler)
-			telegramarchive.RegisterPublicRoutes(std, telegramArchiveHandler)
 			library.RegisterPublicRoutes(std, libraryHandler)
 			games.RegisterPublicRoutes(std, gamesHandler)
 
