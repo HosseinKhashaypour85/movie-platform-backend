@@ -175,8 +175,9 @@ func main() {
 	})
 
 	router.Route("/api/v1", func(r chi.Router) {
-		// Large file uploads (PDF/EPUB/MP3/Covers up to 150MB) & static file streaming without 1MB limit.
+		// Large file uploads (PDF/EPUB/MP3/Covers up to 150MB) & static/game proxy without 1MB/15s limit.
 		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
+		games.RegisterProxyRoutes(r, gamesHandler)
 
 		r.Group(func(std chi.Router) {
 			std.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))

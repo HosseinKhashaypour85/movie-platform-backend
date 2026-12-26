@@ -1,6 +1,7 @@
 package games
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"html"
@@ -43,7 +44,8 @@ var (
 )
 
 type Handler struct {
-	client *http.Client
+	client       *http.Client
+	streamClient *http.Client
 
 	mu        sync.RWMutex
 	items     []Game
@@ -55,22 +57,28 @@ type Handler struct {
 	playCache map[string]string
 }
 
-func NewHandler() *Handler {
+func newXrayTransport(respTimeout time.Duration) *http.Transport {
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 25 * time.Second,
-		MaxIdleConns:          20,
+		ResponseHeaderTimeout: respTimeout,
+		MaxIdleConns:          50,
+		IdleConnTimeout:       60 * time.Second,
 	}
 	if rawProxy := strings.TrimSpace(os.Getenv("LIVETV_PROXY_URL")); rawProxy != "" {
 		if proxyURL, err := url.Parse(rawProxy); err == nil {
 			transport.Proxy = http.ProxyURL(proxyURL)
 		}
 	}
+	return transport
+}
+
+func NewHandler() *Handler {
 	return &Handler{
-		client:    &http.Client{Transport: transport, Timeout: 35 * time.Second},
-		byID:      make(map[string]Game),
-		playCache: make(map[string]string),
+		client:       &http.Client{Transport: newXrayTransport(25 * time.Second), Timeout: 35 * time.Second},
+		streamClient: &http.Client{Transport: newXrayTransport(30 * time.Second)},
+		byID:         make(map[string]Game),
+		playCache:    make(map[string]string),
 	}
 }
 
@@ -79,10 +87,39 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/games/{kind}/{slug}", h.GetGame)
 }
 
+// RegisterProxyRoutes mounts Xray-backed thumbnail and game asset routes without the 15s JSON timeout.
+func RegisterProxyRoutes(r chi.Router, h *Handler) {
+	r.Get("/games/thumb", h.ProxyThumb)
+	r.Get("/games/static/*", h.ProxyStatic)
+}
+
 func cleanText(raw string) string {
 	s := reTags.ReplaceAllString(raw, " ")
 	s = html.UnescapeString(s)
 	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+}
+
+func proxiedThumbURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return "/api/v1/games/thumb?url=" + url.QueryEscape(raw)
+}
+
+func proxiedStaticURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if strings.EqualFold(u.Host, "static.quenq.com") {
+		p := strings.TrimPrefix(u.Path, "/")
+		out := "/api/v1/games/static/" + p
+		if u.RawQuery != "" {
+			out += "?" + u.RawQuery
+		}
+		return out
+	}
+	return raw
 }
 
 func (h *Handler) fetchHTML(ctx context.Context, target string) (string, error) {
@@ -149,8 +186,8 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 				Title:        title,
 				Description:  desc,
 				Genre:        "featured",
-				ThumbnailURL: thumb,
-				PlayURL:      fmt.Sprintf("https://static.quenq.com/apps/%s/app.html", slug),
+				ThumbnailURL: proxiedThumbURL(thumb),
+				PlayURL:      fmt.Sprintf("/api/v1/games/static/apps/%s/app.html", slug),
 				DeepLink:     fmt.Sprintf("gateplay://game/apps/%s", slug),
 			}
 			list = append(list, g)
@@ -188,8 +225,8 @@ func (h *Handler) ensureCatalog(ctx context.Context, force bool) ([]Game, []stri
 				Title:        title,
 				Description:  "بازی آنلاین آرکید",
 				Genre:        genre,
-				ThumbnailURL: thumb,
-				PlayURL:      fmt.Sprintf("https://static.quenq.com/games/%s/", slug),
+				ThumbnailURL: proxiedThumbURL(thumb),
+				PlayURL:      fmt.Sprintf("/api/v1/games/static/games/%s/", slug),
 				DeepLink:     fmt.Sprintf("gateplay://game/arcade/%s", slug),
 			}
 			if _, exists := byID[g.ID]; !exists {
@@ -241,10 +278,11 @@ func (h *Handler) resolvePlayURL(ctx context.Context, g Game) string {
 		if m := reIframeSrc.FindStringSubmatch(pageHTML); len(m) > 1 {
 			src := strings.TrimSpace(html.UnescapeString(m[1]))
 			if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
+				proxied := proxiedStaticURL(src)
 				h.playMu.Lock()
-				h.playCache[g.ID] = src
+				h.playCache[g.ID] = proxied
 				h.playMu.Unlock()
-				return src
+				return proxied
 			}
 		}
 	}
@@ -321,21 +359,118 @@ func (h *Handler) GetGame(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 
 	if !ok {
+		thumb := fmt.Sprintf("https://quenq.com/arcade/thumbnails/%s.jpg", slug)
+		play := fmt.Sprintf("/api/v1/games/static/games/%s/", slug)
+		if kind == "apps" {
+			thumb = fmt.Sprintf("https://quenq.com/apps/%s/og.jpg", slug)
+			play = fmt.Sprintf("/api/v1/games/static/apps/%s/app.html", slug)
+		}
 		g = Game{
 			ID:           id,
 			Kind:         kind,
 			Slug:         slug,
 			Title:        strings.ReplaceAll(slug, "-", " "),
 			Genre:        kind,
-			ThumbnailURL: fmt.Sprintf("https://quenq.com/arcade/thumbnails/%s.jpg", slug),
-			PlayURL:      fmt.Sprintf("https://static.quenq.com/games/%s/", slug),
+			ThumbnailURL: proxiedThumbURL(thumb),
+			PlayURL:      play,
 			DeepLink:     fmt.Sprintf("gateplay://game/%s/%s", kind, slug),
-		}
-		if kind == "apps" {
-			g.ThumbnailURL = fmt.Sprintf("https://quenq.com/apps/%s/og.jpg", slug)
-			g.PlayURL = fmt.Sprintf("https://static.quenq.com/apps/%s/app.html", slug)
 		}
 	}
 	g.PlayURL = h.resolvePlayURL(r.Context(), g)
 	httpx.JSON(w, http.StatusOK, g)
+}
+
+// ProxyThumb proxies game thumbnails from quenq.com through Xray so they load reliably in Iran.
+func (h *Handler) ProxyThumb(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || (!strings.EqualFold(u.Host, "quenq.com") && !strings.HasSuffix(strings.ToLower(u.Host), ".quenq.com")) {
+		httpx.Error(w, http.StatusBadRequest, "invalid_url", "invalid thumbnail url")
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_url", "invalid request")
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		httpx.Error(w, http.StatusBadGateway, "upstream_error", "failed fetching thumbnail")
+		return
+	}
+	defer resp.Body.Close()
+
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 5<<20))
+}
+
+// ProxyStatic proxies static.quenq.com game assets through Xray core.
+func (h *Handler) ProxyStatic(w http.ResponseWriter, r *http.Request) {
+	assetPath := chi.URLParam(r, "*")
+	if assetPath == "" || strings.Contains(assetPath, "..") {
+		httpx.Error(w, http.StatusBadRequest, "invalid_path", "invalid game asset path")
+		return
+	}
+	target := "https://static.quenq.com/" + strings.TrimPrefix(assetPath, "/")
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_url", "invalid upstream url")
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://quenq.com/")
+	if rng := r.Header.Get("Range"); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+
+	resp, err := h.streamClient.Do(req)
+	if err != nil {
+		httpx.Error(w, http.StatusBadGateway, "upstream_error", "failed loading game asset via xray")
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := resp.Header.Get("Content-Type")
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		w.Header().Set("Content-Range", cr)
+	}
+	if ar := resp.Header.Get("Accept-Ranges"); ar != "" {
+		w.Header().Set("Accept-Ranges", ar)
+	}
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+
+	if strings.Contains(strings.ToLower(ct), "text/html") {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			httpx.Error(w, http.StatusBadGateway, "upstream_error", "failed reading game page")
+			return
+		}
+		// Rewrite root-relative paths so scripts/assets continue routing through Xray proxy.
+		body = bytes.ReplaceAll(body, []byte(`src="/`), []byte(`src="/api/v1/games/static/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/`), []byte(`href="/api/v1/games/static/`))
+		body = bytes.ReplaceAll(body, []byte(`https://static.quenq.com/`), []byte(`/api/v1/games/static/`))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
+		return
+	}
+
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
