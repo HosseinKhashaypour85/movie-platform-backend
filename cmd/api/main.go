@@ -19,6 +19,7 @@ import (
 	"movie-platform/modules/auth"
 	"movie-platform/modules/catalog"
 	"movie-platform/modules/engagement"
+	"movie-platform/modules/feed"
 	"movie-platform/modules/games"
 	"movie-platform/modules/library"
 	"movie-platform/modules/livetv"
@@ -127,6 +128,7 @@ func main() {
 	notificationHandler := notifications.NewHandler(db)
 	telegramArchiveHandler := telegramarchive.NewHandler(db, telegramCfg)
 	libraryHandler := library.NewHandler(db)
+	feedHandler := feed.NewHandler(db)
 	gamesHandler := games.NewHandler()
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
 	if err != nil {
@@ -191,6 +193,7 @@ func main() {
 			media.RegisterPublicRoutes(std, mediaHandler)
 			engagement.RegisterPublicRoutes(std, engagementHandler)
 			library.RegisterPublicRoutes(std, libraryHandler)
+			feed.RegisterPublicRoutes(std, feedHandler)
 			games.RegisterPublicRoutes(std, gamesHandler)
 
 			std.Group(func(protected chi.Router) {
