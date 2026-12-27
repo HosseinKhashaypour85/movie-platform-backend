@@ -459,6 +459,15 @@ func (b *Bot) seriesPickerKeyboard(subID uint) (string, map[string]any) {
 	return prompt, map[string]any{"inline_keyboard": rows}
 }
 
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max]))
+}
+
 func (b *Bot) autoFillSeriesInfo(sub *Submission) {
 	if sub.Kind != "series" {
 		return
@@ -467,6 +476,7 @@ func (b *Bot) autoFillSeriesInfo(sub *Submission) {
 	if sk == "" {
 		sk = sub.Title
 	}
+	sk = truncateRunes(sk, 190)
 	// Check if a series with a matching name already exists in DB
 	existing := b.listExistingSeries(sub.ID)
 	for _, ex := range existing {
@@ -490,7 +500,7 @@ func (b *Bot) autoFillSeriesInfo(sub *Submission) {
 	if eNum <= 0 {
 		eNum = 1
 	}
-	sub.SeriesKey = sk
+	sub.SeriesKey = truncateRunes(sk, 190)
 	sub.SeasonNumber = sNum
 	sub.EpisodeNumber = eNum
 }
@@ -600,6 +610,7 @@ func detectKindAndTitle(msg *Message, fileType, fileName, caption string) (strin
 	case ext == ".pdf" || ext == ".epub" || strings.Contains(lowCap, "کتاب:"):
 		kind = "book"
 	}
+	title = truncateRunes(title, 240)
 	return title, kind
 }
 
@@ -626,11 +637,11 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 		TelegramChatID: msg.Chat.ID,
 		TelegramMsgID:  msg.MessageID,
 		TelegramUserID: msg.From.ID,
-		Kind:           kind,
-		Title:          title,
+		Kind:           truncateRunes(kind, 20),
+		Title:          truncateRunes(title, 240),
 		Caption:        caption,
-		TelegramFileID: fileID,
-		FileType:       fileType,
+		TelegramFileID: truncateRunes(fileID, 990),
+		FileType:       truncateRunes(fileType, 48),
 		Status:         "pending",
 	}
 	b.autoFillSeriesInfo(&submission)
@@ -1132,11 +1143,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		TelegramChatID: chatID,
 		TelegramMsgID:  msg.MessageID,
 		TelegramUserID: userID,
-		Kind:           kind,
-		Title:          title,
+		Kind:           truncateRunes(kind, 20),
+		Title:          truncateRunes(title, 240),
 		Caption:        caption,
-		TelegramFileID: fileID,
-		FileType:       fileType,
+		TelegramFileID: truncateRunes(fileID, 990),
+		FileType:       truncateRunes(fileType, 48),
 		Status:         "pending",
 	}
 	b.autoFillSeriesInfo(&submission)
@@ -1148,7 +1159,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		}
 
 		log.Printf("failed to save submission: %v", err)
-		_ = b.sendMessage(ctx, chatID, "خطا در ذخیره محتوا.")
+		_ = b.sendMessage(ctx, chatID, "خطا در ذخیره محتوا. لطفاً دوباره امتحان کنید.")
 		return
 	}
 
