@@ -90,6 +90,14 @@ func parseSeriesMeta(title, caption string) (seriesKey string, season int, episo
 	return clean, season, episode
 }
 
+type pendingPosterDraft struct {
+	PosterURL string
+	Title     string
+	Caption   string
+	Kind      string
+	CreatedAt time.Time
+}
+
 type Bot struct {
 	db     *gorm.DB
 	cfg    Config
@@ -97,6 +105,9 @@ type Bot struct {
 
 	editMu    sync.Mutex
 	editState map[int64]editState
+
+	draftMu sync.Mutex
+	drafts  map[int64]*pendingPosterDraft
 }
 
 func newTelegramHTTPClient(timeout time.Duration) *http.Client {
@@ -133,7 +144,59 @@ func NewBot(db *gorm.DB, cfg Config) *Bot {
 		cfg:       cfg,
 		client:    newTelegramHTTPClient(40 * time.Second),
 		editState: make(map[int64]editState),
+		drafts:    make(map[int64]*pendingPosterDraft),
 	}
+}
+
+func (b *Bot) setPosterDraft(chatID int64, d *pendingPosterDraft) {
+	b.draftMu.Lock()
+	defer b.draftMu.Unlock()
+	if b.drafts == nil {
+		b.drafts = make(map[int64]*pendingPosterDraft)
+	}
+	b.drafts[chatID] = d
+}
+
+func (b *Bot) consumePosterDraft(chatID int64) *pendingPosterDraft {
+	b.draftMu.Lock()
+	defer b.draftMu.Unlock()
+	d, ok := b.drafts[chatID]
+	if !ok || d == nil {
+		return nil
+	}
+	delete(b.drafts, chatID)
+	if time.Since(d.CreatedAt) > 10*time.Minute {
+		return nil
+	}
+	return d
+}
+
+func applyPosterDraft(sub *Submission, draft *pendingPosterDraft) bool {
+	if draft == nil {
+		return false
+	}
+	if draft.PosterURL != "" {
+		sub.AdminNote = draft.PosterURL
+	}
+	if draft.Title != "" && draft.Title != "بدون عنوان" {
+		sub.Title = truncateRunes(draft.Title, 240)
+	}
+	if draft.Caption != "" {
+		if sub.Caption == "" {
+			sub.Caption = draft.Caption
+		} else if !strings.Contains(draft.Caption, sub.Caption) {
+			sub.Caption = draft.Caption + "\n\n" + sub.Caption
+		}
+	}
+	// Preserve music/book if the media file itself is audio/pdf; otherwise adopt draft kind (e.g. series/movie)
+	if sub.Kind != "music" && sub.Kind != "book" && draft.Kind != "" {
+		if sub.Kind == "series" || draft.Kind == "series" {
+			sub.Kind = "series"
+		} else {
+			sub.Kind = truncateRunes(draft.Kind, 20)
+		}
+	}
+	return true
 }
 
 type TelegramResponse[T any] struct {
@@ -621,13 +684,32 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 	}
 
 	fileID, fileType, fileName := extractFile(msg)
-	if fileID == "" {
-		return
-	}
-
 	caption := stripForeignLinks(strings.TrimSpace(msg.Caption))
 	if caption == "" {
 		caption = stripForeignLinks(strings.TrimSpace(msg.Text))
+	}
+
+	// Step 1: Photo/Text post in channel -> buffer as poster + description for the upcoming video post
+	if fileID == "" || fileType == "photo" {
+		var posterURL string
+		if len(msg.Photo) > 0 {
+			photoID := msg.Photo[len(msg.Photo)-1].FileID
+			if u, err := b.downloadTelegramPhotoToUploads(ctx, photoID); err == nil {
+				posterURL = u
+			}
+		}
+		if posterURL == "" && caption == "" {
+			return
+		}
+		t, k := detectKindAndTitle(msg, "", "", caption)
+		b.setPosterDraft(msg.Chat.ID, &pendingPosterDraft{
+			PosterURL: posterURL,
+			Title:     t,
+			Caption:   caption,
+			Kind:      k,
+			CreatedAt: time.Now(),
+		})
+		return
 	}
 
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
@@ -644,6 +726,8 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 		FileType:       truncateRunes(fileType, 48),
 		Status:         "pending",
 	}
+	// Step 2: Auto-pair with buffered poster & description from Message 1
+	applyPosterDraft(&submission, b.consumePosterDraft(msg.Chat.ID))
 	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
@@ -1137,6 +1221,35 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		caption = stripForeignLinks(text)
 	}
 
+	// Step 1: Photo (poster) or text-only info message -> automatically buffer for Message 2 (the movie/file)
+	if fileID == "" || fileType == "photo" {
+		var posterURL string
+		if len(msg.Photo) > 0 {
+			photoID := msg.Photo[len(msg.Photo)-1].FileID
+			if u, err := b.downloadTelegramPhotoToUploads(ctx, photoID); err == nil {
+				posterURL = u
+			}
+		}
+		t, k := detectKindAndTitle(msg, "", "", caption)
+		b.setPosterDraft(chatID, &pendingPosterDraft{
+			PosterURL: posterURL,
+			Title:     t,
+			Caption:   caption,
+			Kind:      k,
+			CreatedAt: time.Now(),
+		})
+		posterNote := "🖼 پوستر و توضیحات"
+		if posterURL == "" {
+			posterNote = "📝 عنوان و توضیحات"
+		}
+		_ = b.sendMessage(
+			ctx,
+			chatID,
+			fmt.Sprintf("%s «%s» دریافت شد!\n\n📤 حالا پیام دوم (فایل فیلم، سریال، کتاب یا موزیک) را فوروارد کنید تا خودکار به هم متصل شوند.", posterNote, t),
+		)
+		return
+	}
+
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
 
 	submission := Submission{
@@ -1150,6 +1263,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		FileType:       truncateRunes(fileType, 48),
 		Status:         "pending",
 	}
+	// Step 2: Automatically attach buffered Poster & Description from Message 1
+	paired := applyPosterDraft(&submission, b.consumePosterDraft(chatID))
 	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
@@ -1169,7 +1284,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		submission.SourceURL = streamPath
 	}
 
-	_ = b.sendMessageWithMarkup(ctx, chatID, confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))
+	prefix := ""
+	if paired {
+		prefix = "🔗 پوستر و توضیحات پیام اول به‌صورت خودکار به این فایل متصل شد!\n\n"
+	}
+	_ = b.sendMessageWithMarkup(ctx, chatID, prefix+confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))
 }
 
 func extractFile(msg *Message) (string, string, string) {
