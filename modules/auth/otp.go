@@ -29,11 +29,14 @@ type sendOTPRequest struct {
 }
 
 type verifyOTPRequest struct {
-	Phone   string `json:"phone"`
-	Code    string `json:"code"`
-	Purpose string `json:"purpose"`
-	Name    string `json:"name"`
-	Email   string `json:"email"`
+	Phone     string `json:"phone"`
+	Code      string `json:"code"`
+	Purpose   string `json:"purpose"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
 }
 
 type resetPasswordOTPRequest struct {
@@ -85,6 +88,12 @@ func (s *Service) SendOTP(ctx context.Context, phone, purpose string) (string, s
 func (s *Service) VerifyOTPAndLogin(
 	phone, code, purpose, name, email, userAgent, ip string,
 ) (string, string, *users.User, bool, error) {
+	return s.VerifyOTPAndLoginWithProfile(phone, code, purpose, "", "", name, "", email, userAgent, ip)
+}
+
+func (s *Service) VerifyOTPAndLoginWithProfile(
+	phone, code, purpose, firstName, lastName, name, username, email, userAgent, ip string,
+) (string, string, *users.User, bool, error) {
 	if s.OTP == nil {
 		return "", "", nil, false, ErrSMSNotConfigured
 	}
@@ -100,6 +109,21 @@ func (s *Service) VerifyOTPAndLogin(
 		return "", "", nil, false, ErrInvalidInput
 	}
 
+	// Validate username availability BEFORE consuming OTP if supplied
+	var usernamePtr *string
+	if strings.TrimSpace(username) != "" {
+		norm, uErr := NormalizeUsername(username)
+		if uErr != nil {
+			return "", "", nil, false, uErr
+		}
+		if _, uErr := s.Users.FindByUsername(norm); uErr == nil {
+			return "", "", nil, false, ErrUsernameTaken
+		} else if !errors.Is(uErr, gorm.ErrRecordNotFound) {
+			return "", "", nil, false, uErr
+		}
+		usernamePtr = &norm
+	}
+
 	if err := s.OTP.Verify(normalizedPhone, purpose, code); err != nil {
 		return "", "", nil, false, err
 	}
@@ -109,7 +133,7 @@ func (s *Service) VerifyOTPAndLogin(
 	isNewUser := false
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		displayName := strings.TrimSpace(name)
+		fn, ln, displayName := combineFullName(firstName, lastName, name)
 		if !utf8.ValidString(displayName) || len(displayName) < 2 || len([]byte(displayName)) > 100 {
 			displayName = "User " + normalizedPhone[len(normalizedPhone)-4:]
 		}
@@ -133,6 +157,9 @@ func (s *Service) VerifyOTPAndLogin(
 		phoneCopy := normalizedPhone
 		u = &users.User{
 			Name:            displayName,
+			FirstName:       fn,
+			LastName:        ln,
+			Username:        usernamePtr,
 			Email:           userEmail,
 			Phone:           &phoneCopy,
 			PhoneVerifiedAt: &now,
@@ -141,7 +168,11 @@ func (s *Service) VerifyOTPAndLogin(
 			IsActive:        true,
 		}
 		if err := s.Users.Create(u); err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			low := strings.ToLower(err.Error())
+			if strings.Contains(low, "username") && strings.Contains(low, "duplicate") {
+				return "", "", nil, false, ErrUsernameTaken
+			}
+			if strings.Contains(low, "duplicate") {
 				return "", "", nil, false, ErrEmailAlreadyExists
 			}
 			return "", "", nil, false, err
@@ -228,8 +259,8 @@ func (h *Handler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_input", "phone and code are required")
 		return
 	}
-	access, refresh, user, isNewUser, err := h.Service.VerifyOTPAndLogin(
-		q.Phone, q.Code, q.Purpose, q.Name, q.Email, r.UserAgent(), clientIP(r),
+	access, refresh, user, isNewUser, err := h.Service.VerifyOTPAndLoginWithProfile(
+		q.Phone, q.Code, q.Purpose, q.FirstName, q.LastName, q.Name, q.Username, q.Email, r.UserAgent(), clientIP(r),
 	)
 	if err != nil {
 		writeOTPError(w, err)
@@ -278,6 +309,10 @@ func writeOTPError(w http.ResponseWriter, err error) {
 		httpx.Error(w, 400, "otp_expired", "verification code has expired")
 	case errors.Is(err, sms.ErrOTPNotFound), errors.Is(err, sms.ErrInvalidOTP):
 		httpx.Error(w, 400, "invalid_otp", "verification code is invalid")
+	case errors.Is(err, ErrUsernameTaken):
+		httpx.Error(w, 409, "username_taken", "این آیدی قبلاً انتخاب شده است، لطفاً آیدی دیگری وارد کنید")
+	case errors.Is(err, ErrInvalidUsername):
+		httpx.Error(w, 400, "invalid_username", "آیدی باید بین ۳ تا ۲۴ کاراکتر و فقط شامل حروف انگلیسی، عدد و _ باشد")
 	case errors.Is(err, ErrPhoneAlreadyExists):
 		httpx.Error(w, 409, "phone_already_exists", "an account with this phone number already exists")
 	case errors.Is(err, ErrEmailAlreadyExists):

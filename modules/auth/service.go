@@ -3,12 +3,14 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 	"movie-platform/internal/config"
 	"movie-platform/modules/sms"
 	"movie-platform/modules/users"
@@ -16,9 +18,31 @@ import (
 
 var (
 	ErrEmailAlreadyExists = errors.New("email already exists")
+	ErrUsernameTaken      = errors.New("username already taken")
+	ErrInvalidUsername    = errors.New("invalid username")
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrInvalidInput       = errors.New("invalid input")
+	usernameRegex         = regexp.MustCompile(`^[a-z0-9_]{3,24}$`)
 )
+
+func NormalizeUsername(raw string) (string, error) {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	u = strings.TrimPrefix(u, "@")
+	if !usernameRegex.MatchString(u) {
+		return "", ErrInvalidUsername
+	}
+	return u, nil
+}
+
+func combineFullName(firstName, lastName, fallbackName string) (string, string, string) {
+	fn := strings.TrimSpace(firstName)
+	ln := strings.TrimSpace(lastName)
+	full := strings.TrimSpace(strings.TrimSpace(fn + " " + ln))
+	if full == "" {
+		full = strings.TrimSpace(fallbackName)
+	}
+	return fn, ln, full
+}
 
 type Service struct {
 	Users    *users.Repository
@@ -49,22 +73,92 @@ func validate(name, email, password string) error {
 	return nil
 }
 func (s *Service) Register(name, email, password string) (*users.User, error) {
-	if e := validate(name, email, password); e != nil {
+	return s.RegisterWithProfile("", "", name, "", email, password)
+}
+
+func (s *Service) CheckUsernameAvailable(raw string) (string, bool, error) {
+	norm, err := NormalizeUsername(raw)
+	if err != nil {
+		return "", false, err
+	}
+	_, err = s.Users.FindByUsername(norm)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return norm, true, nil
+	}
+	if err != nil {
+		return norm, false, err
+	}
+	return norm, false, nil
+}
+
+func (s *Service) RegisterWithProfile(firstName, lastName, name, username, email, password string) (*users.User, error) {
+	fn, ln, fullName := combineFullName(firstName, lastName, name)
+	if e := validate(fullName, email, password); e != nil {
 		return nil, e
+	}
+	var usernamePtr *string
+	if strings.TrimSpace(username) != "" {
+		norm, err := NormalizeUsername(username)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.Users.FindByUsername(norm); err == nil {
+			return nil, ErrUsernameTaken
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		usernamePtr = &norm
 	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	hash, e := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if e != nil {
 		return nil, e
 	}
-	u := &users.User{Name: strings.TrimSpace(name), Email: email, Password: string(hash), Role: "user", IsActive: true}
+	u := &users.User{
+		Name:      fullName,
+		FirstName: fn,
+		LastName:  ln,
+		Username:  usernamePtr,
+		Email:     email,
+		Password:  string(hash),
+		Role:      "user",
+		IsActive:  true,
+	}
 	if e = s.Users.Create(u); e != nil {
-		if strings.Contains(strings.ToLower(e.Error()), "duplicate") {
+		low := strings.ToLower(e.Error())
+		if strings.Contains(low, "username") && strings.Contains(low, "duplicate") {
+			return nil, ErrUsernameTaken
+		}
+		if strings.Contains(low, "duplicate") {
 			return nil, ErrEmailAlreadyExists
 		}
 		return nil, e
 	}
 	return u, nil
+}
+
+func (s *Service) CompleteProfile(userID uint, firstName, lastName, username string) (*users.User, error) {
+	fn, ln, fullName := combineFullName(firstName, lastName, "")
+	if !utf8.ValidString(fn) || len(fn) < 2 || !utf8.ValidString(ln) || len(ln) < 2 || len([]byte(fullName)) > 100 {
+		return nil, ErrInvalidInput
+	}
+	norm, err := NormalizeUsername(username)
+	if err != nil {
+		return nil, err
+	}
+	if existing, err := s.Users.FindByUsername(norm); err == nil && existing.ID != userID {
+		return nil, ErrUsernameTaken
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if err := s.Users.UpdateProfileIdentity(userID, fullName, fn, ln, norm); err != nil {
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "duplicate") {
+			return nil, ErrUsernameTaken
+		}
+		return nil, err
+	}
+	return s.Users.FindByID(userID)
 }
 func (s *Service) Login(email, password string) (string, *users.User, error) {
 	access, _, user, err := s.LoginWithSession(email, password, "", "")

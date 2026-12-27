@@ -5,6 +5,9 @@ import "time"
 type User struct {
 	ID              uint       `gorm:"primaryKey" json:"id"`
 	Name            string     `gorm:"size:100;not null" json:"name"`
+	FirstName       string     `gorm:"size:60" json:"first_name,omitempty"`
+	LastName        string     `gorm:"size:60" json:"last_name,omitempty"`
+	Username        *string    `gorm:"size:64;uniqueIndex" json:"username,omitempty"`
 	Email           string     `gorm:"size:254;uniqueIndex;not null" json:"email"`
 	Phone           *string    `gorm:"size:15;uniqueIndex" json:"phone,omitempty"`
 	PhoneVerifiedAt *time.Time `json:"phone_verified_at,omitempty"`
