@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"movie-platform/internal/httpx"
+	"movie-platform/internal/middleware"
 )
 
 // LiveRoom represents an in-memory real-time Watch Party room supporting
@@ -26,6 +27,7 @@ type LiveRoom struct {
 	StreamURL string    `json:"stream_url"`
 	HostName  string    `json:"host_name"`
 	IsPublic  bool      `json:"is_public"`
+	IsClosed  bool      `json:"is_closed"`
 	CreatedAt time.Time `json:"created_at"`
 
 	mu          sync.RWMutex
@@ -66,14 +68,16 @@ type liveChatMsg struct {
 }
 
 type LiveHub struct {
-	mu       sync.RWMutex
-	rooms    map[string]*LiveRoom
-	upgrader websocket.Upgrader
+	mu           sync.RWMutex
+	rooms        map[string]*LiveRoom
+	roomsEnabled bool
+	upgrader     websocket.Upgrader
 }
 
 func NewLiveHub() *LiveHub {
 	return &LiveHub{
-		rooms: make(map[string]*LiveRoom),
+		rooms:        make(map[string]*LiveRoom),
+		roomsEnabled: true,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -89,6 +93,17 @@ func RegisterLiveRoutes(r chi.Router, h *LiveHub) {
 	r.Get("/watch-party/live/rooms", h.ListRooms)
 	r.Get("/watch-party/live/rooms/{code}", h.GetRoom)
 	r.Get("/watch-party/live/rooms/{code}/ws", h.ServeWS)
+}
+
+func RegisterAdminLiveRoutes(r chi.Router, h *LiveHub) {
+	r.Group(func(admin chi.Router) {
+		admin.Use(middleware.RequireRole("admin"))
+		admin.Get("/admin/watch-party/rooms", h.AdminListRooms)
+		admin.Post("/admin/watch-party/rooms", h.AdminCreateRoom)
+		admin.Patch("/admin/watch-party/status", h.AdminToggleGlobalStatus)
+		admin.Patch("/admin/watch-party/rooms/{code}", h.AdminSetRoomClosed)
+		admin.Delete("/admin/watch-party/rooms/{code}", h.AdminDeleteRoom)
+	})
 }
 
 func generateRoomCode() string {
@@ -141,6 +156,7 @@ func (r *LiveRoom) snapshot() map[string]any {
 		"stream_url":        r.StreamURL,
 		"host_name":         r.HostName,
 		"is_public":         r.IsPublic,
+		"is_closed":         r.IsClosed,
 		"playing":           r.Playing,
 		"position":          r.effectivePosition(),
 		"rate":              r.Rate,
@@ -205,6 +221,21 @@ func (r *LiveRoom) broadcast(msg any, excludePeerID string) {
 }
 
 func (h *LiveHub) CreateRoom(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	enabled := h.roomsEnabled
+	h.mu.RUnlock()
+	if !enabled {
+		httpx.Error(w, http.StatusForbidden, "rooms_disabled", "ساخت روم تماشای گروهی موقتاً توسط مدیریت بسته شده است")
+		return
+	}
+	h.createRoomInternal(w, r)
+}
+
+func (h *LiveHub) AdminCreateRoom(w http.ResponseWriter, r *http.Request) {
+	h.createRoomInternal(w, r)
+}
+
+func (h *LiveHub) createRoomInternal(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		MediaID   string `json:"media_id"`
 		Title     string `json:"title"`
@@ -265,14 +296,123 @@ func (h *LiveHub) CreateRoom(w http.ResponseWriter, r *http.Request) {
 
 func (h *LiveHub) ListRooms(w http.ResponseWriter, r *http.Request) {
 	h.mu.RLock()
+	enabled := h.roomsEnabled
 	out := make([]map[string]any, 0, len(h.rooms))
 	for _, rm := range h.rooms {
-		if rm.IsPublic {
+		rm.mu.RLock()
+		closed := rm.IsClosed
+		rm.mu.RUnlock()
+		if rm.IsPublic && !closed {
 			out = append(out, rm.snapshot())
 		}
 	}
 	h.mu.RUnlock()
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"rooms_enabled": enabled,
+		"items":         out,
+		"total":         len(out),
+	})
+}
+
+func (h *LiveHub) AdminListRooms(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	enabled := h.roomsEnabled
+	out := make([]map[string]any, 0, len(h.rooms))
+	for _, rm := range h.rooms {
+		out = append(out, rm.snapshot())
+	}
+	h.mu.RUnlock()
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"rooms_enabled": enabled,
+		"items":         out,
+		"total":         len(out),
+	})
+}
+
+func (h *LiveHub) AdminToggleGlobalStatus(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RoomsEnabled *bool `json:"rooms_enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.RoomsEnabled == nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_json", "rooms_enabled boolean is required")
+		return
+	}
+	h.mu.Lock()
+	h.roomsEnabled = *in.RoomsEnabled
+	enabled := h.roomsEnabled
+	h.mu.Unlock()
+	httpx.JSON(w, http.StatusOK, map[string]any{"rooms_enabled": enabled})
+}
+
+func (h *LiveHub) AdminSetRoomClosed(w http.ResponseWriter, r *http.Request) {
+	code := strings.ToUpper(strings.TrimSpace(chi.URLParam(r, "code")))
+	var in struct {
+		IsClosed *bool `json:"is_closed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.IsClosed == nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_json", "is_closed boolean is required")
+		return
+	}
+	h.mu.RLock()
+	rm, ok := h.rooms[code]
+	h.mu.RUnlock()
+	if !ok {
+		httpx.Error(w, http.StatusNotFound, "room_not_found", "اتاق یافت نشد")
+		return
+	}
+
+	rm.mu.Lock()
+	rm.IsClosed = *in.IsClosed
+	var toDisconnect []*livePeer
+	if rm.IsClosed {
+		rm.Playing = false
+		for _, p := range rm.peers {
+			toDisconnect = append(toDisconnect, p)
+		}
+		rm.peers = make(map[string]*livePeer)
+	}
+	rm.mu.Unlock()
+
+	if *in.IsClosed {
+		for _, p := range toDisconnect {
+			p.sendJSON(map[string]any{
+				"type":    "room_closed",
+				"message": "این اتاق توسط مدیریت بسته شد.",
+			})
+			p.close()
+		}
+	}
+	httpx.JSON(w, http.StatusOK, rm.snapshot())
+}
+
+func (h *LiveHub) AdminDeleteRoom(w http.ResponseWriter, r *http.Request) {
+	code := strings.ToUpper(strings.TrimSpace(chi.URLParam(r, "code")))
+	h.mu.Lock()
+	rm, ok := h.rooms[code]
+	if ok {
+		delete(h.rooms, code)
+	}
+	h.mu.Unlock()
+	if !ok {
+		httpx.Error(w, http.StatusNotFound, "room_not_found", "اتاق یافت نشد")
+		return
+	}
+	rm.mu.Lock()
+	rm.IsClosed = true
+	var toDisconnect []*livePeer
+	for _, p := range rm.peers {
+		toDisconnect = append(toDisconnect, p)
+	}
+	rm.peers = make(map[string]*livePeer)
+	rm.mu.Unlock()
+	for _, p := range toDisconnect {
+		p.sendJSON(map[string]any{
+			"type":    "room_closed",
+			"message": "این اتاق توسط مدیریت حذف شد.",
+		})
+		p.close()
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *LiveHub) GetRoom(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +422,13 @@ func (h *LiveHub) GetRoom(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 	if !ok {
 		httpx.Error(w, http.StatusNotFound, "room_not_found", "اتاق تماشای گروهی یافت نشد یا بسته شده است")
+		return
+	}
+	rm.mu.RLock()
+	closed := rm.IsClosed
+	rm.mu.RUnlock()
+	if closed {
+		httpx.Error(w, http.StatusForbidden, "room_closed", "این اتاق توسط مدیریت بسته شده است")
 		return
 	}
 	httpx.JSON(w, http.StatusOK, rm.snapshot())
@@ -294,6 +441,13 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 	if !ok {
 		httpx.Error(w, http.StatusNotFound, "room_not_found", "room not found")
+		return
+	}
+	rm.mu.RLock()
+	closed := rm.IsClosed
+	rm.mu.RUnlock()
+	if closed {
+		httpx.Error(w, http.StatusForbidden, "room_closed", "room is closed")
 		return
 	}
 

@@ -210,6 +210,7 @@ func main() {
 				notifications.RegisterAdminRoutes(protected, notificationHandler)
 				telegramarchive.RegisterAdminRoutes(protected, telegramArchiveHandler)
 				library.RegisterAdminRoutes(protected, libraryHandler)
+				watchparty.RegisterAdminLiveRoutes(protected, wpLiveHub)
 			})
 
 			std.Group(func(p chi.Router) {
