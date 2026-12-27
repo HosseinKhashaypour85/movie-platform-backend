@@ -100,10 +100,15 @@ type Bot struct {
 }
 
 func newTelegramHTTPClient(timeout time.Duration) *http.Client {
+	respHeaderTimeout := 30 * time.Second
+	if timeout == 0 {
+		// Streaming & large-file getFile (>20MB..2GB) may take >30s before first response header.
+		respHeaderTimeout = 0
+	}
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: respHeaderTimeout,
 	}
 	if rawProxy := strings.TrimSpace(os.Getenv("LIVETV_PROXY_URL")); rawProxy != "" {
 		if proxyURL, err := url.Parse(rawProxy); err == nil {

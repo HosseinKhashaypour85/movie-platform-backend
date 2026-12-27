@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -23,6 +24,11 @@ type Handler struct {
 	cfg          Config
 	apiClient    *http.Client
 	streamClient *http.Client
+
+	pathMu       sync.RWMutex
+	filePaths    map[string]string
+	inflightMu   sync.Mutex
+	inflightLock map[string]*sync.Mutex
 }
 
 func NewHandler(db *gorm.DB, cfg ...Config) *Handler {
@@ -36,8 +42,21 @@ func NewHandler(db *gorm.DB, cfg ...Config) *Handler {
 		db:           db,
 		cfg:          c,
 		apiClient:    newTelegramHTTPClient(20 * time.Second),
-		streamClient: newTelegramHTTPClient(0), // no total timeout for streaming
+		streamClient: newTelegramHTTPClient(0), // no timeout for streaming / large getFile
+		filePaths:    make(map[string]string),
+		inflightLock: make(map[string]*sync.Mutex),
 	}
+}
+
+func (h *Handler) lockForFileID(fileID string) *sync.Mutex {
+	h.inflightMu.Lock()
+	defer h.inflightMu.Unlock()
+	m, ok := h.inflightLock[fileID]
+	if !ok {
+		m = &sync.Mutex{}
+		h.inflightLock[fileID] = m
+	}
+	return m
 }
 
 // --- Admin Channel Management ---
@@ -581,34 +600,69 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 503, "telegram_not_configured", "Telegram archive bot token is not configured")
 			return
 		}
-		getFileURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", h.cfg.APIBaseURL, h.cfg.Token, item.TelegramFileID)
-		metaReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, getFileURL, nil)
-		if err != nil {
-			httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
-			return
+		// Fast path: serve directly if we already resolved this file_id to a local path on disk.
+		h.pathMu.RLock()
+		resolvedPath := h.filePaths[item.TelegramFileID]
+		h.pathMu.RUnlock()
+		if resolvedPath != "" {
+			if _, err := os.Stat(resolvedPath); err != nil {
+				resolvedPath = ""
+			}
 		}
-		metaResp, err := h.streamClient.Do(metaReq)
-		if err != nil {
-			httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
-			return
-		}
-		defer metaResp.Body.Close()
 
-		var tgFile struct {
-			OK     bool `json:"ok"`
-			Result struct {
-				FilePath string `json:"file_path"`
-				FileSize int64  `json:"file_size"`
-			} `json:"result"`
-		}
-		if err := json.NewDecoder(metaResp.Body).Decode(&tgFile); err != nil || !tgFile.OK || tgFile.Result.FilePath == "" {
-			httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
-			return
+		if resolvedPath == "" {
+			// Serialize concurrent Range/metadata requests for the same file_id so telegram-bot-api only downloads once.
+			fl := h.lockForFileID(item.TelegramFileID)
+			fl.Lock()
+			h.pathMu.RLock()
+			resolvedPath = h.filePaths[item.TelegramFileID]
+			h.pathMu.RUnlock()
+			if resolvedPath != "" {
+				if _, err := os.Stat(resolvedPath); err != nil {
+					resolvedPath = ""
+				}
+			}
+			if resolvedPath == "" {
+				getFileURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", h.cfg.APIBaseURL, h.cfg.Token, item.TelegramFileID)
+				metaReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, getFileURL, nil)
+				if err != nil {
+					fl.Unlock()
+					httpx.Error(w, 500, "internal_error", "failed to prepare telegram request")
+					return
+				}
+				metaResp, err := h.streamClient.Do(metaReq)
+				if err != nil {
+					fl.Unlock()
+					httpx.Error(w, 502, "telegram_upstream_error", "failed to resolve file on Telegram cloud")
+					return
+				}
+				var tgFile struct {
+					OK     bool `json:"ok"`
+					Result struct {
+						FilePath string `json:"file_path"`
+						FileSize int64  `json:"file_size"`
+					} `json:"result"`
+				}
+				decErr := json.NewDecoder(metaResp.Body).Decode(&tgFile)
+				metaResp.Body.Close()
+				if decErr != nil || !tgFile.OK || tgFile.Result.FilePath == "" {
+					fl.Unlock()
+					httpx.Error(w, 502, "telegram_file_unavailable", "Telegram cloud file could not be resolved")
+					return
+				}
+				resolvedPath = tgFile.Result.FilePath
+				if strings.HasPrefix(resolvedPath, "/var/lib/telegram-bot-api/") {
+					h.pathMu.Lock()
+					h.filePaths[item.TelegramFileID] = resolvedPath
+					h.pathMu.Unlock()
+				}
+			}
+			fl.Unlock()
 		}
 
 		// Local Telegram Bot API (--local) returns an absolute path inside /var/lib/telegram-bot-api/
-		if strings.HasPrefix(tgFile.Result.FilePath, "/") {
-			cleanPath := filepath.Clean(tgFile.Result.FilePath)
+		if strings.HasPrefix(resolvedPath, "/") {
+			cleanPath := filepath.Clean(resolvedPath)
 			if !strings.HasPrefix(cleanPath, "/var/lib/telegram-bot-api/") {
 				httpx.Error(w, 403, "invalid_local_path", "invalid telegram local file path")
 				return
@@ -648,7 +702,7 @@ func (h *Handler) StreamTelegramFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		fileURL = fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, tgFile.Result.FilePath)
+		fileURL = fmt.Sprintf("%s/file/bot%s/%s", h.cfg.APIBaseURL, h.cfg.Token, resolvedPath)
 	} else if strings.HasPrefix(item.SourceURL, "http://") || strings.HasPrefix(item.SourceURL, "https://") {
 		fileURL = item.SourceURL
 	} else {
