@@ -285,8 +285,10 @@ func (h *Handler) DeleteChannel(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	featuredParam := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("featured")))
+	searchQ := strings.TrimSpace(r.URL.Query().Get("q"))
 	page := queryInt(r, "page", 1, 1, 10000)
-	limit := queryInt(r, "limit", 20, 1, 100)
+	limit := queryInt(r, "limit", 50, 1, 200)
 
 	q := h.db.Model(&Submission{})
 	if status != "" {
@@ -297,11 +299,18 @@ func (h *Handler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
 		q = q.Where("status = ?", status)
 	}
 	if kind != "" {
-		if kind != "movie" && kind != "series" && kind != "unknown" {
-			httpx.Error(w, 400, "invalid_kind", "kind must be movie, series, or unknown")
+		if kind != "movie" && kind != "series" && kind != "music" && kind != "book" && kind != "unknown" {
+			httpx.Error(w, 400, "invalid_kind", "invalid kind")
 			return
 		}
 		q = q.Where("kind = ?", kind)
+	}
+	if featuredParam == "true" || featuredParam == "1" {
+		q = q.Where("is_featured = ?", true)
+	}
+	if searchQ != "" {
+		like := "%" + searchQ + "%"
+		q = q.Where("title LIKE ? OR caption LIKE ? OR series_key LIKE ?", like, like, like)
 	}
 
 	var total int64
@@ -311,9 +320,12 @@ func (h *Handler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var items []Submission
-	if err := q.Order("created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&items).Error; err != nil {
+	if err := q.Order("is_featured DESC, created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&items).Error; err != nil {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
+	}
+	for i := range items {
+		items[i].PosterURL = resolvePosterFromNote(items[i].AdminNote)
 	}
 
 	httpx.JSON(w, 200, map[string]any{
@@ -322,6 +334,81 @@ func (h *Handler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
 		"limit": limit,
 		"total": total,
 	})
+}
+
+type createSubmissionRequest struct {
+	Title         string `json:"title"`
+	Kind          string `json:"kind"`
+	Caption       string `json:"caption"`
+	SourceURL     string `json:"source_url"`
+	PosterURL     string `json:"poster_url"`
+	Status        string `json:"status"`
+	IsFeatured    bool   `json:"is_featured"`
+	SeriesKey     string `json:"series_key"`
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+}
+
+func (h *Handler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
+	var in createSubmissionRequest
+	if err := decodeJSON(r, &in); err != nil {
+		httpx.Error(w, 400, "invalid_json", "invalid request body")
+		return
+	}
+	title := truncateRunes(in.Title, 240)
+	if title == "" {
+		httpx.Error(w, 400, "invalid_title", "title is required")
+		return
+	}
+	kind := strings.TrimSpace(strings.ToLower(in.Kind))
+	if kind == "" {
+		kind = "movie"
+	}
+	if kind != "movie" && kind != "series" && kind != "music" && kind != "book" && kind != "unknown" {
+		httpx.Error(w, 400, "invalid_kind", "invalid kind")
+		return
+	}
+	status := strings.TrimSpace(strings.ToLower(in.Status))
+	if status == "" {
+		status = "approved"
+	}
+	if !validSubmissionStatus(status) {
+		httpx.Error(w, 400, "invalid_status", "status must be pending, approved, or rejected")
+		return
+	}
+	seasonNum := in.SeasonNumber
+	if seasonNum <= 0 {
+		seasonNum = 1
+	}
+	epNum := in.EpisodeNumber
+	if epNum <= 0 {
+		epNum = 1
+	}
+
+	// Synthetic unique negative chat/msg id for manual admin archive entries
+	manualMsgID := int(time.Now().UnixNano() % 2000000000)
+	sub := Submission{
+		TelegramChatID: -999000,
+		TelegramMsgID:  manualMsgID,
+		TelegramUserID: 0,
+		Kind:           kind,
+		SeriesKey:      truncateRunes(in.SeriesKey, 190),
+		SeasonNumber:   seasonNum,
+		EpisodeNumber:  epNum,
+		Title:          title,
+		Caption:        strings.TrimSpace(in.Caption),
+		SourceURL:      truncateRunes(in.SourceURL, 990),
+		FileType:       "video",
+		Status:         status,
+		IsFeatured:     in.IsFeatured,
+		AdminNote:      strings.TrimSpace(in.PosterURL),
+	}
+	if err := h.db.Create(&sub).Error; err != nil {
+		httpx.Error(w, 500, "internal_error", "failed to create archive item")
+		return
+	}
+	sub.PosterURL = resolvePosterFromNote(sub.AdminNote)
+	httpx.JSON(w, 201, sub)
 }
 
 func (h *Handler) GetSubmission(w http.ResponseWriter, r *http.Request) {
@@ -342,11 +429,17 @@ func (h *Handler) GetSubmission(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateSubmissionRequest struct {
-	Status    *string `json:"status"`
-	Kind      *string `json:"kind"`
-	Title     *string `json:"title"`
-	SourceURL *string `json:"source_url"`
-	AdminNote *string `json:"admin_note"`
+	Status        *string `json:"status"`
+	Kind          *string `json:"kind"`
+	Title         *string `json:"title"`
+	Caption       *string `json:"caption"`
+	SourceURL     *string `json:"source_url"`
+	PosterURL     *string `json:"poster_url"`
+	AdminNote     *string `json:"admin_note"`
+	IsFeatured    *bool   `json:"is_featured"`
+	SeriesKey     *string `json:"series_key"`
+	SeasonNumber  *int    `json:"season_number"`
+	EpisodeNumber *int    `json:"episode_number"`
 }
 
 func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
@@ -371,19 +464,22 @@ func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Kind != nil {
 		k := strings.TrimSpace(strings.ToLower(*in.Kind))
-		if k != "movie" && k != "series" && k != "unknown" {
-			httpx.Error(w, 400, "invalid_kind", "kind must be movie, series, or unknown")
+		if k != "movie" && k != "series" && k != "music" && k != "book" && k != "unknown" {
+			httpx.Error(w, 400, "invalid_kind", "invalid kind")
 			return
 		}
 		updates["kind"] = k
 	}
 	if in.Title != nil {
-		t := strings.TrimSpace(*in.Title)
-		if t == "" || len(t) > 255 {
-			httpx.Error(w, 400, "invalid_title", "title must be between 1 and 255 characters")
+		t := truncateRunes(*in.Title, 240)
+		if t == "" {
+			httpx.Error(w, 400, "invalid_title", "title must not be empty")
 			return
 		}
 		updates["title"] = t
+	}
+	if in.Caption != nil {
+		updates["caption"] = strings.TrimSpace(*in.Caption)
 	}
 	if in.SourceURL != nil {
 		u := strings.TrimSpace(*in.SourceURL)
@@ -393,8 +489,23 @@ func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
 		}
 		updates["source_url"] = u
 	}
+	if in.PosterURL != nil {
+		updates["admin_note"] = strings.TrimSpace(*in.PosterURL)
+	}
 	if in.AdminNote != nil {
 		updates["admin_note"] = strings.TrimSpace(*in.AdminNote)
+	}
+	if in.IsFeatured != nil {
+		updates["is_featured"] = *in.IsFeatured
+	}
+	if in.SeriesKey != nil {
+		updates["series_key"] = truncateRunes(*in.SeriesKey, 190)
+	}
+	if in.SeasonNumber != nil && *in.SeasonNumber > 0 {
+		updates["season_number"] = *in.SeasonNumber
+	}
+	if in.EpisodeNumber != nil && *in.EpisodeNumber > 0 {
+		updates["episode_number"] = *in.EpisodeNumber
 	}
 
 	if len(updates) == 0 {
@@ -417,6 +528,7 @@ func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.db.First(&item, id)
+	item.PosterURL = resolvePosterFromNote(item.AdminNote)
 	httpx.JSON(w, 200, item)
 }
 
@@ -453,7 +565,7 @@ func resolvePosterFromNote(note string) string {
 func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
 	var items []Submission
 	if err := h.db.Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
-		Order("created_at DESC").
+		Order("is_featured DESC, created_at DESC").
 		Limit(200).
 		Find(&items).Error; err != nil {
 		httpx.Error(w, 500, "internal_error", "internal server error")
@@ -469,7 +581,9 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 
 	seriesGroups := make(map[string][]Submission)
 	for i := range items {
-		items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
+		if strings.TrimSpace(items[i].TelegramFileID) != "" {
+			items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
+		}
 		items[i].PosterURL = resolvePosterFromNote(items[i].AdminNote)
 		if items[i].Kind == "series" && strings.TrimSpace(items[i].SeriesKey) != "" {
 			seriesGroups[items[i].SeriesKey] = append(seriesGroups[items[i].SeriesKey], items[i])
@@ -488,10 +602,14 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			}
 			seenSeries[it.SeriesKey] = true
 			eps := seriesGroups[it.SeriesKey]
-			// Pick earliest episode (Season 1, Ep 1) as the entry point, but keep best poster if available.
+			// Pick earliest episode (Season 1, Ep 1) as the entry point, but keep best poster & featured flag.
 			rep := eps[0]
 			bestPoster := rep.PosterURL
+			anyFeatured := rep.IsFeatured
 			for _, e := range eps {
+				if e.IsFeatured {
+					anyFeatured = true
+				}
 				if e.PosterURL != "" && bestPoster == "" {
 					bestPoster = e.PosterURL
 				}
@@ -502,6 +620,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			if rep.PosterURL == "" {
 				rep.PosterURL = bestPoster
 			}
+			rep.IsFeatured = anyFeatured
 			rep.Title = stripForeignLinks(it.SeriesKey)
 			rep.Caption = stripForeignLinks(rep.Caption)
 			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(eps)})
@@ -771,6 +890,7 @@ func RegisterAdminRoutes(r chi.Router, h *Handler) {
 		admin.Delete("/admin/telegram-archive/channels/{id}", h.DeleteChannel)
 
 		admin.Get("/admin/telegram-archive/submissions", h.ListSubmissions)
+		admin.Post("/admin/telegram-archive/submissions", h.CreateSubmission)
 		admin.Get("/admin/telegram-archive/submissions/{id}", h.GetSubmission)
 		admin.Patch("/admin/telegram-archive/submissions/{id}", h.UpdateSubmission)
 		admin.Delete("/admin/telegram-archive/submissions/{id}", h.DeleteSubmission)

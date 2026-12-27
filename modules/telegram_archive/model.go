@@ -36,6 +36,7 @@ type Submission struct {
 	TelegramFileID string         `gorm:"size:1000" json:"telegram_file_id"`
 	FileType       string         `gorm:"size:50" json:"file_type"`
 	Status         string         `gorm:"size:20;default:pending;index" json:"status"`
+	IsFeatured     bool           `gorm:"default:false;index" json:"is_featured"`
 	AdminNote      string         `gorm:"type:text" json:"admin_note"`
 	PosterURL      string         `gorm:"-" json:"poster_url,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
