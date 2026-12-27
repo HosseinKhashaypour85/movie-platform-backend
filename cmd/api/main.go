@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"movie-platform/internal/cache"
 	"movie-platform/internal/config"
 	"movie-platform/internal/database"
 	"movie-platform/internal/httpx"
@@ -53,6 +54,9 @@ func main() {
 		os.Exit(1)
 	}
 	defer sqlDB.Close()
+
+	redisCache := cache.NewFromEnv(logger)
+	defer redisCache.Close()
 
 	if cfg.Environment != "production" {
 		if err := db.AutoMigrate(
@@ -178,6 +182,7 @@ func main() {
 	})
 
 	router.Route("/api/v1", func(r chi.Router) {
+		r.Use(redisCache.Middleware)
 		// Long-lived streaming, large uploads, WebSockets, and Xray proxy routes without 1MB/15s limit.
 		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
 		games.RegisterProxyRoutes(r, gamesHandler)
@@ -244,6 +249,29 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+
+	// Warm high-traffic Redis caches right after startup so the very first visitor gets instant HITs.
+	if redisCache.Enabled() {
+		go func() {
+			time.Sleep(3 * time.Second)
+			warmClient := &http.Client{Timeout: 30 * time.Second}
+			warmPaths := []string{
+				"/api/v1/games",
+				"/api/v1/telegram/catalog",
+				"/api/v1/books",
+				"/api/v1/music",
+				"/api/v1/feed",
+				"/api/v1/live-tv/channels",
+			}
+			for _, p := range warmPaths {
+				resp, err := warmClient.Get("http://127.0.0.1:" + cfg.Port + p)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+			logger.Info("redis cache warmup completed")
+		}()
+	}
 
 	<-stop.Done()
 

@@ -60,6 +60,17 @@ services:
     volumes:
       - telegram_bot_api_data:/var/lib/telegram-bot-api
 
+  redis:
+    image: redis:7-alpine
+    container_name: movie_platform_redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api:
     image: movie-platform-backend:latest
     container_name: movie_platform_api
@@ -67,6 +78,8 @@ services:
     restart: unless-stopped
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
@@ -80,6 +93,7 @@ services:
       DB_HOST: mysql
       DB_PORT: "3306"
       DB_TLS: ${DB_TLS:-skip-verify}
+      REDIS_ADDR: redis:6379
       APP_PORT: "8080"
       LIVETV_PROXY_URL: http://xray:10809
       UPLOAD_DIR: /app/uploads
