@@ -19,16 +19,37 @@ import (
 // LiveRoom represents an in-memory real-time Watch Party room supporting
 // any Gate Play movie/series, synchronized playback, live chat, reactions,
 // and WebRTC Mesh signaling for live microphone & webcam streams.
+type RoomPermissions struct {
+	AllowChat       bool `json:"allow_chat"`
+	AllowMic        bool `json:"allow_mic"`
+	AllowCam        bool `json:"allow_cam"`
+	AllowPlayerCtrl bool `json:"allow_player_ctrl"`
+	AllowReactions  bool `json:"allow_reactions"`
+	Locked          bool `json:"locked"`
+}
+
+func defaultRoomPermissions() RoomPermissions {
+	return RoomPermissions{
+		AllowChat:       true,
+		AllowMic:        true,
+		AllowCam:        true,
+		AllowPlayerCtrl: false,
+		AllowReactions:  true,
+		Locked:          false,
+	}
+}
+
 type LiveRoom struct {
-	Code      string    `json:"code"`
-	MediaID   string    `json:"media_id,omitempty"`
-	Title     string    `json:"title"`
-	PosterURL string    `json:"poster_url,omitempty"`
-	StreamURL string    `json:"stream_url"`
-	HostName  string    `json:"host_name"`
-	IsPublic  bool      `json:"is_public"`
-	IsClosed  bool      `json:"is_closed"`
-	CreatedAt time.Time `json:"created_at"`
+	Code        string          `json:"code"`
+	MediaID     string          `json:"media_id,omitempty"`
+	Title       string          `json:"title"`
+	PosterURL   string          `json:"poster_url,omitempty"`
+	StreamURL   string          `json:"stream_url"`
+	HostName    string          `json:"host_name"`
+	IsPublic    bool            `json:"is_public"`
+	IsClosed    bool            `json:"is_closed"`
+	Permissions RoomPermissions `json:"permissions"`
+	CreatedAt   time.Time       `json:"created_at"`
 
 	mu          sync.RWMutex
 	Playing     bool                  `json:"playing"`
@@ -40,23 +61,25 @@ type LiveRoom struct {
 }
 
 type livePeer struct {
-	ID       string
-	Name     string
-	IsHost   bool
-	MicOn    bool
-	CamOn    bool
-	conn     *websocket.Conn
-	sendCh   chan []byte
-	closeMu  sync.Mutex
-	closed   bool
+	ID        string
+	Name      string
+	IsHost    bool
+	MicOn     bool
+	CamOn     bool
+	ChatMuted bool
+	conn      *websocket.Conn
+	sendCh    chan []byte
+	closeMu   sync.Mutex
+	closed    bool
 }
 
 type livePeerInfo struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	IsHost bool   `json:"is_host"`
-	MicOn  bool   `json:"mic_on"`
-	CamOn  bool   `json:"cam_on"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsHost    bool   `json:"is_host"`
+	MicOn     bool   `json:"mic_on"`
+	CamOn     bool   `json:"cam_on"`
+	ChatMuted bool   `json:"chat_muted"`
 }
 
 type liveChatMsg struct {
@@ -135,11 +158,12 @@ func (r *LiveRoom) peerListLocked() []livePeerInfo {
 	out := make([]livePeerInfo, 0, len(r.peers))
 	for _, p := range r.peers {
 		out = append(out, livePeerInfo{
-			ID:     p.ID,
-			Name:   p.Name,
-			IsHost: p.IsHost,
-			MicOn:  p.MicOn,
-			CamOn:  p.CamOn,
+			ID:        p.ID,
+			Name:      p.Name,
+			IsHost:    p.IsHost,
+			MicOn:     p.MicOn,
+			CamOn:     p.CamOn,
+			ChatMuted: p.ChatMuted,
 		})
 	}
 	return out
@@ -157,6 +181,7 @@ func (r *LiveRoom) snapshot() map[string]any {
 		"host_name":         r.HostName,
 		"is_public":         r.IsPublic,
 		"is_closed":         r.IsClosed,
+		"permissions":       r.Permissions,
 		"playing":           r.Playing,
 		"position":          r.effectivePosition(),
 		"rate":              r.Rate,
@@ -265,17 +290,18 @@ func (h *LiveHub) createRoomInternal(w http.ResponseWriter, r *http.Request) {
 
 	code := generateRoomCode()
 	room := &LiveRoom{
-		Code:      code,
-		MediaID:   strings.TrimSpace(in.MediaID),
-		Title:     title,
-		PosterURL: strings.TrimSpace(in.PosterURL),
-		StreamURL: streamURL,
-		HostName:  hostName,
-		IsPublic:  isPublic,
-		CreatedAt: time.Now().UTC(),
-		Rate:      1.0,
-		UpdatedAt: time.Now().UTC(),
-		peers:     make(map[string]*livePeer),
+		Code:        code,
+		MediaID:     strings.TrimSpace(in.MediaID),
+		Title:       title,
+		PosterURL:   strings.TrimSpace(in.PosterURL),
+		StreamURL:   streamURL,
+		HostName:    hostName,
+		IsPublic:    isPublic,
+		Permissions: defaultRoomPermissions(),
+		CreatedAt:   time.Now().UTC(),
+		Rate:        1.0,
+		UpdatedAt:   time.Now().UTC(),
+		peers:       make(map[string]*livePeer),
 	}
 
 	h.mu.Lock()
@@ -426,9 +452,14 @@ func (h *LiveHub) GetRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	rm.mu.RLock()
 	closed := rm.IsClosed
+	locked := rm.Permissions.Locked && len(rm.peers) > 0
 	rm.mu.RUnlock()
 	if closed {
-		httpx.Error(w, http.StatusForbidden, "room_closed", "این اتاق توسط مدیریت بسته شده است")
+		httpx.Error(w, http.StatusForbidden, "room_closed", "این اتاق بسته شده است")
+		return
+	}
+	if locked {
+		httpx.Error(w, http.StatusForbidden, "room_locked", "ورود به این اتاق توسط میزبان قفل شده است")
 		return
 	}
 	httpx.JSON(w, http.StatusOK, rm.snapshot())
@@ -445,9 +476,14 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	rm.mu.RLock()
 	closed := rm.IsClosed
+	locked := rm.Permissions.Locked && len(rm.peers) > 0
 	rm.mu.RUnlock()
 	if closed {
 		httpx.Error(w, http.StatusForbidden, "room_closed", "room is closed")
+		return
+	}
+	if locked {
+		httpx.Error(w, http.StatusForbidden, "room_locked", "room is locked by host")
 		return
 	}
 
@@ -481,6 +517,7 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	initPlaying := rm.Playing
 	initPos := rm.effectivePosition()
 	initRate := rm.Rate
+	initPerms := rm.Permissions
 	rm.mu.Unlock()
 
 	// Writer goroutine
@@ -515,6 +552,7 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		"playing":      initPlaying,
 		"position":     initPos,
 		"rate":         initRate,
+		"permissions":  initPerms,
 		"participants": initPeers,
 		"chat_history": initHistory,
 	})
@@ -557,16 +595,24 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 
 		var env struct {
-			Type         string          `json:"type"`
-			Position     float64         `json:"position"`
-			Rate         float64         `json:"rate"`
-			Playing      bool            `json:"playing"`
-			Text         string          `json:"text"`
-			Emoji        string          `json:"emoji"`
-			TargetPeerID string          `json:"target_peer_id"`
-			Signal       json.RawMessage `json:"signal"`
-			MicOn        bool            `json:"mic_on"`
-			CamOn        bool            `json:"cam_on"`
+			Type            string          `json:"type"`
+			Position        float64         `json:"position"`
+			Rate            float64         `json:"rate"`
+			Playing         bool            `json:"playing"`
+			Text            string          `json:"text"`
+			Emoji           string          `json:"emoji"`
+			TargetPeerID    string          `json:"target_peer_id"`
+			Signal          json.RawMessage `json:"signal"`
+			MicOn           bool            `json:"mic_on"`
+			CamOn           bool            `json:"cam_on"`
+			AllowChat       *bool           `json:"allow_chat"`
+			AllowMic        *bool           `json:"allow_mic"`
+			AllowCam        *bool           `json:"allow_cam"`
+			AllowPlayerCtrl *bool           `json:"allow_player_ctrl"`
+			AllowReactions  *bool           `json:"allow_reactions"`
+			Locked          *bool           `json:"locked"`
+			ChatMuted       *bool           `json:"chat_muted"`
+			ForceMicOff     bool            `json:"force_mic_off"`
 		}
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
@@ -575,6 +621,14 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		switch env.Type {
 		case "sync_play", "sync_pause", "sync_seek":
 			rm.mu.Lock()
+			if !peer.IsHost && !rm.Permissions.AllowPlayerCtrl {
+				rm.mu.Unlock()
+				peer.sendJSON(map[string]any{
+					"type":    "permission_denied",
+					"message": "کنترل پخش ویدیو فقط در اختیار میزبان است.",
+				})
+				continue
+			}
 			if env.Type == "sync_play" {
 				rm.Playing = true
 			} else if env.Type == "sync_pause" {
@@ -591,16 +645,26 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			rm.mu.Unlock()
 
 			rm.broadcast(map[string]any{
-				"type":      "sync_state",
-				"playing":   playing,
-				"position":  pos,
-				"rate":      rate,
-				"by_peer":   peerID,
-				"by_name":   peer.Name,
-				"action":    env.Type,
+				"type":     "sync_state",
+				"playing":  playing,
+				"position": pos,
+				"rate":     rate,
+				"by_peer":  peerID,
+				"by_name":  peer.Name,
+				"action":   env.Type,
 			}, peerID)
 
 		case "chat":
+			rm.mu.RLock()
+			canChat := peer.IsHost || (rm.Permissions.AllowChat && !peer.ChatMuted)
+			rm.mu.RUnlock()
+			if !canChat {
+				peer.sendJSON(map[string]any{
+					"type":    "permission_denied",
+					"message": "ارسال پیام در چت توسط میزبان محدود شده است.",
+				})
+				continue
+			}
 			txt := strings.TrimSpace(env.Text)
 			if txt == "" || len([]rune(txt)) > 500 {
 				continue
@@ -624,6 +688,12 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			}, "")
 
 		case "reaction":
+			rm.mu.RLock()
+			canReact := peer.IsHost || rm.Permissions.AllowReactions
+			rm.mu.RUnlock()
+			if !canReact {
+				continue
+			}
 			em := strings.TrimSpace(env.Emoji)
 			if em == "" {
 				continue
@@ -637,15 +707,145 @@ func (h *LiveHub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 		case "media_state":
 			rm.mu.Lock()
-			peer.MicOn = env.MicOn
-			peer.CamOn = env.CamOn
+			mic := env.MicOn
+			cam := env.CamOn
+			if !peer.IsHost {
+				if !rm.Permissions.AllowMic {
+					mic = false
+				}
+				if !rm.Permissions.AllowCam {
+					cam = false
+				}
+			}
+			peer.MicOn = mic
+			peer.CamOn = cam
 			rm.mu.Unlock()
 			rm.broadcast(map[string]any{
 				"type":    "media_state",
 				"peer_id": peerID,
-				"mic_on":  env.MicOn,
-				"cam_on":  env.CamOn,
+				"mic_on":  mic,
+				"cam_on":  cam,
 			}, peerID)
+
+		case "host_set_permissions":
+			if !peer.IsHost {
+				continue
+			}
+			rm.mu.Lock()
+			if env.AllowChat != nil {
+				rm.Permissions.AllowChat = *env.AllowChat
+			}
+			if env.AllowMic != nil {
+				rm.Permissions.AllowMic = *env.AllowMic
+				if !rm.Permissions.AllowMic {
+					for _, p := range rm.peers {
+						if !p.IsHost {
+							p.MicOn = false
+						}
+					}
+				}
+			}
+			if env.AllowCam != nil {
+				rm.Permissions.AllowCam = *env.AllowCam
+				if !rm.Permissions.AllowCam {
+					for _, p := range rm.peers {
+						if !p.IsHost {
+							p.CamOn = false
+						}
+					}
+				}
+			}
+			if env.AllowPlayerCtrl != nil {
+				rm.Permissions.AllowPlayerCtrl = *env.AllowPlayerCtrl
+			}
+			if env.AllowReactions != nil {
+				rm.Permissions.AllowReactions = *env.AllowReactions
+			}
+			if env.Locked != nil {
+				rm.Permissions.Locked = *env.Locked
+			}
+			updatedPerms := rm.Permissions
+			updatedPeers := rm.peerListLocked()
+			rm.mu.Unlock()
+			rm.broadcast(map[string]any{
+				"type":         "permissions_updated",
+				"permissions":  updatedPerms,
+				"participants": updatedPeers,
+			}, "")
+
+		case "host_mute_peer":
+			if !peer.IsHost {
+				continue
+			}
+			targetID := strings.TrimSpace(env.TargetPeerID)
+			rm.mu.Lock()
+			target := rm.peers[targetID]
+			if target != nil && !target.IsHost {
+				if env.ChatMuted != nil {
+					target.ChatMuted = *env.ChatMuted
+				}
+				if env.ForceMicOff {
+					target.MicOn = false
+				}
+			}
+			updatedPeers := rm.peerListLocked()
+			rm.mu.Unlock()
+			if target != nil && !target.IsHost {
+				target.sendJSON(map[string]any{
+					"type":          "moderation_update",
+					"chat_muted":    target.ChatMuted,
+					"force_mic_off": env.ForceMicOff,
+				})
+				rm.broadcast(map[string]any{
+					"type":         "participants_updated",
+					"participants": updatedPeers,
+				}, "")
+			}
+
+		case "host_kick_peer":
+			if !peer.IsHost {
+				continue
+			}
+			targetID := strings.TrimSpace(env.TargetPeerID)
+			rm.mu.Lock()
+			target := rm.peers[targetID]
+			if target != nil && !target.IsHost {
+				delete(rm.peers, targetID)
+			}
+			rm.mu.Unlock()
+			if target != nil && !target.IsHost {
+				target.sendJSON(map[string]any{
+					"type":    "kicked",
+					"message": "شما توسط میزبان از اتاق خارج شدید.",
+				})
+				target.close()
+				rm.broadcast(map[string]any{
+					"type":    "peer_left",
+					"peer_id": targetID,
+				}, targetID)
+			}
+
+		case "host_close_room":
+			if !peer.IsHost {
+				continue
+			}
+			rm.mu.Lock()
+			rm.IsClosed = true
+			rm.Playing = false
+			toClose := make([]*livePeer, 0, len(rm.peers))
+			for _, p := range rm.peers {
+				toClose = append(toClose, p)
+			}
+			rm.peers = make(map[string]*livePeer)
+			rm.mu.Unlock()
+			for _, p := range toClose {
+				p.sendJSON(map[string]any{
+					"type":    "room_closed",
+					"message": "این اتاق توسط میزبان بسته شد.",
+				})
+				p.close()
+			}
+			return
 
 		case "webrtc_offer", "webrtc_answer", "webrtc_ice":
 			targetID := strings.TrimSpace(env.TargetPeerID)
