@@ -8,6 +8,7 @@ type User struct {
 	FirstName       string     `gorm:"size:60" json:"first_name,omitempty"`
 	LastName        string     `gorm:"size:60" json:"last_name,omitempty"`
 	Username        *string    `gorm:"size:64;uniqueIndex" json:"username,omitempty"`
+	Age             *uint8     `json:"age,omitempty"`
 	Email           string     `gorm:"size:254;uniqueIndex;not null" json:"email"`
 	Phone           *string    `gorm:"size:15;uniqueIndex" json:"phone,omitempty"`
 	PhoneVerifiedAt *time.Time `json:"phone_verified_at,omitempty"`

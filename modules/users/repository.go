@@ -36,13 +36,17 @@ func (r *Repository) FindByUsername(username string) (*User, error) {
 	return &user, err
 }
 
-func (r *Repository) UpdateProfileIdentity(userID uint, name, firstName, lastName, username string) error {
-	return r.DB.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
+func (r *Repository) UpdateProfileIdentity(userID uint, name, firstName, lastName, username string, age *uint8) error {
+	updates := map[string]any{
 		"name":       name,
 		"first_name": firstName,
 		"last_name":  lastName,
 		"username":   username,
-	}).Error
+	}
+	if age != nil {
+		updates["age"] = *age
+	}
+	return r.DB.Model(&User{}).Where("id = ?", userID).Updates(updates).Error
 }
 
 func (r *Repository) FindByID(id uint) (*User, error) {

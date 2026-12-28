@@ -20,6 +20,7 @@ type registerRequest struct {
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
+	Age       *int   `json:"age"`
 	Name      string `json:"name"`
 	Email     string `json:"email"`
 	Password  string `json:"password"`
@@ -28,6 +29,7 @@ type completeProfileRequest struct {
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
+	Age       *int   `json:"age"`
 }
 type loginRequest struct {
 	Email    string `json:"email"`
@@ -52,7 +54,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_json", "invalid request body")
 		return
 	}
-	u, e := h.Service.RegisterWithProfile(q.FirstName, q.LastName, q.Name, q.Username, q.Email, q.Password)
+	u, e := h.Service.RegisterWithProfile(q.FirstName, q.LastName, q.Name, q.Username, q.Age, q.Email, q.Password)
 	if e != nil {
 		switch {
 		case errors.Is(e, ErrUsernameTaken):
@@ -110,7 +112,7 @@ func (h *Handler) CompleteProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_json", "invalid request body")
 		return
 	}
-	u, err := h.Service.CompleteProfile(userID, q.FirstName, q.LastName, q.Username)
+	u, err := h.Service.CompleteProfile(userID, q.FirstName, q.LastName, q.Username, q.Age)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUsernameTaken):

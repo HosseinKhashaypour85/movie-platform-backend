@@ -35,6 +35,7 @@ type verifyOTPRequest struct {
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
+	Age       *int   `json:"age"`
 	Name      string `json:"name"`
 	Email     string `json:"email"`
 }
@@ -88,14 +89,18 @@ func (s *Service) SendOTP(ctx context.Context, phone, purpose string) (string, s
 func (s *Service) VerifyOTPAndLogin(
 	phone, code, purpose, name, email, userAgent, ip string,
 ) (string, string, *users.User, bool, error) {
-	return s.VerifyOTPAndLoginWithProfile(phone, code, purpose, "", "", name, "", email, userAgent, ip)
+	return s.VerifyOTPAndLoginWithProfile(phone, code, purpose, "", "", name, "", nil, email, userAgent, ip)
 }
 
 func (s *Service) VerifyOTPAndLoginWithProfile(
-	phone, code, purpose, firstName, lastName, name, username, email, userAgent, ip string,
+	phone, code, purpose, firstName, lastName, name, username string, age *int, email, userAgent, ip string,
 ) (string, string, *users.User, bool, error) {
 	if s.OTP == nil {
 		return "", "", nil, false, ErrSMSNotConfigured
+	}
+	agePtr, err := normalizeAge(age)
+	if err != nil {
+		return "", "", nil, false, err
 	}
 	normalizedPhone, err := sms.NormalizePhone(phone)
 	if err != nil {
@@ -160,6 +165,7 @@ func (s *Service) VerifyOTPAndLoginWithProfile(
 			FirstName:       fn,
 			LastName:        ln,
 			Username:        usernamePtr,
+			Age:             agePtr,
 			Email:           userEmail,
 			Phone:           &phoneCopy,
 			PhoneVerifiedAt: &now,
@@ -260,7 +266,7 @@ func (h *Handler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access, refresh, user, isNewUser, err := h.Service.VerifyOTPAndLoginWithProfile(
-		q.Phone, q.Code, q.Purpose, q.FirstName, q.LastName, q.Name, q.Username, q.Email, r.UserAgent(), clientIP(r),
+		q.Phone, q.Code, q.Purpose, q.FirstName, q.LastName, q.Name, q.Username, q.Age, q.Email, r.UserAgent(), clientIP(r),
 	)
 	if err != nil {
 		writeOTPError(w, err)

@@ -72,8 +72,19 @@ func validate(name, email, password string) error {
 	}
 	return nil
 }
+func normalizeAge(age *int) (*uint8, error) {
+	if age == nil {
+		return nil, nil
+	}
+	if *age < 3 || *age > 120 {
+		return nil, ErrInvalidInput
+	}
+	v := uint8(*age)
+	return &v, nil
+}
+
 func (s *Service) Register(name, email, password string) (*users.User, error) {
-	return s.RegisterWithProfile("", "", name, "", email, password)
+	return s.RegisterWithProfile("", "", name, "", nil, email, password)
 }
 
 func (s *Service) CheckUsernameAvailable(raw string) (string, bool, error) {
@@ -91,10 +102,14 @@ func (s *Service) CheckUsernameAvailable(raw string) (string, bool, error) {
 	return norm, false, nil
 }
 
-func (s *Service) RegisterWithProfile(firstName, lastName, name, username, email, password string) (*users.User, error) {
+func (s *Service) RegisterWithProfile(firstName, lastName, name, username string, age *int, email, password string) (*users.User, error) {
 	fn, ln, fullName := combineFullName(firstName, lastName, name)
 	if e := validate(fullName, email, password); e != nil {
 		return nil, e
+	}
+	agePtr, err := normalizeAge(age)
+	if err != nil {
+		return nil, err
 	}
 	var usernamePtr *string
 	if strings.TrimSpace(username) != "" {
@@ -119,6 +134,7 @@ func (s *Service) RegisterWithProfile(firstName, lastName, name, username, email
 		FirstName: fn,
 		LastName:  ln,
 		Username:  usernamePtr,
+		Age:       agePtr,
 		Email:     email,
 		Password:  string(hash),
 		Role:      "user",
@@ -137,10 +153,14 @@ func (s *Service) RegisterWithProfile(firstName, lastName, name, username, email
 	return u, nil
 }
 
-func (s *Service) CompleteProfile(userID uint, firstName, lastName, username string) (*users.User, error) {
+func (s *Service) CompleteProfile(userID uint, firstName, lastName, username string, age *int) (*users.User, error) {
 	fn, ln, fullName := combineFullName(firstName, lastName, "")
 	if !utf8.ValidString(fn) || len(fn) < 2 || !utf8.ValidString(ln) || len(ln) < 2 || len([]byte(fullName)) > 100 {
 		return nil, ErrInvalidInput
+	}
+	agePtr, err := normalizeAge(age)
+	if err != nil {
+		return nil, err
 	}
 	norm, err := NormalizeUsername(username)
 	if err != nil {
@@ -151,7 +171,7 @@ func (s *Service) CompleteProfile(userID uint, firstName, lastName, username str
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	if err := s.Users.UpdateProfileIdentity(userID, fullName, fn, ln, norm); err != nil {
+	if err := s.Users.UpdateProfileIdentity(userID, fullName, fn, ln, norm, agePtr); err != nil {
 		low := strings.ToLower(err.Error())
 		if strings.Contains(low, "duplicate") {
 			return nil, ErrUsernameTaken
