@@ -1,8 +1,13 @@
 package direct
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,22 +93,47 @@ func (h *Hub) PushToUser(userID uint, payload any) {
 	}
 }
 
+const maxDirectUploadSize = 35 << 20 // 35 MB
+
+var directAllowedExts = map[string]string{
+	".jpg":  "image",
+	".jpeg": "image",
+	".png":  "image",
+	".webp": "image",
+	".gif":  "image",
+	".mp4":  "video",
+	".webm": "video",
+	".mov":  "video",
+	".mp3":  "audio",
+	".m4a":  "audio",
+	".ogg":  "audio",
+	".wav":  "audio",
+}
+
 type Handler struct {
-	db  *gorm.DB
-	hub *Hub
+	db        *gorm.DB
+	hub       *Hub
+	uploadDir string
 }
 
 func NewHandler(db *gorm.DB) *Handler {
+	dir := strings.TrimSpace(os.Getenv("UPLOAD_DIR"))
+	if dir == "" {
+		dir = "/app/uploads"
+	}
 	return &Handler{
-		db:  db,
-		hub: NewHub(),
+		db:        db,
+		hub:       NewHub(),
+		uploadDir: dir,
 	}
 }
 
 func RegisterWSRoutes(r chi.Router, h *Handler, jwtSecret []byte, jwtIssuer string) {
+	r.Get("/direct/media/{filename}", h.ServeMedia)
 	r.Group(func(ws chi.Router) {
 		ws.Use(middleware.Auth(jwtSecret, jwtIssuer))
 		ws.Get("/direct/ws", h.ServeWS)
+		ws.Post("/direct/upload", h.UploadMedia)
 	})
 }
 
@@ -379,6 +409,109 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) UploadMedia(w http.ResponseWriter, r *http.Request) {
+	if _, ok := middleware.UserIDFromContext(r.Context()); !ok {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxDirectUploadSize)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_upload", "file is too large (max 35MB) or invalid multipart upload")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "missing_file", "file field is required")
+		return
+	}
+	defer file.Close()
+
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	kind, ok := directAllowedExts[ext]
+	if !ok {
+		httpx.Error(w, http.StatusBadRequest, "unsupported_file_type", "only image, video, and audio files are allowed")
+		return
+	}
+
+	targetDir := filepath.Join(h.uploadDir, "direct")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "storage_error", "could not prepare upload directory")
+		return
+	}
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "storage_error", "could not generate filename")
+		return
+	}
+	filename := hex.EncodeToString(rnd[:]) + ext
+	fullPath := filepath.Join(targetDir, filename)
+
+	dst, err := os.Create(fullPath)
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "storage_error", "could not save uploaded file")
+		return
+	}
+	defer dst.Close()
+
+	written, err := io.Copy(dst, file)
+	if err != nil {
+		_ = os.Remove(fullPath)
+		httpx.Error(w, http.StatusInternalServerError, "storage_error", "failed writing uploaded file")
+		return
+	}
+
+	httpx.JSON(w, http.StatusCreated, map[string]any{
+		"url":        "/api/v1/direct/media/" + filename,
+		"kind":       kind,
+		"filename":   filename,
+		"size_bytes": written,
+	})
+}
+
+func (h *Handler) ServeMedia(w http.ResponseWriter, r *http.Request) {
+	filename := filepath.Base(strings.TrimSpace(chi.URLParam(r, "filename")))
+	if filename == "" || filename == "." || filename == ".." {
+		httpx.Error(w, http.StatusNotFound, "not_found", "file not found")
+		return
+	}
+	fullPath := filepath.Join(h.uploadDir, "direct", filename)
+	if _, err := os.Stat(fullPath); err != nil {
+		httpx.Error(w, http.StatusNotFound, "not_found", "file not found")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	http.ServeFile(w, r, fullPath)
+}
+
+func previewForMedia(mediaRef string) string {
+	ref := strings.TrimSpace(mediaRef)
+	if ref == "" {
+		return ""
+	}
+	if strings.HasPrefix(ref, "gate:movie:") || strings.HasPrefix(ref, "gate:series:") {
+		return "🎬 فیلم / سریال اشتراکی"
+	}
+	if strings.HasPrefix(ref, "gate:music:") {
+		return "🎵 موزیک اشتراکی"
+	}
+	if strings.HasPrefix(ref, "gate:book:") {
+		return "📚 کتاب اشتراکی"
+	}
+	ext := strings.ToLower(filepath.Ext(strings.Split(ref, "?")[0]))
+	switch directAllowedExts[ext] {
+	case "image":
+		return "📷 تصویر"
+	case "video":
+		return "🎥 ویدیو"
+	case "audio":
+		return "🎧 فایل صوتی"
+	default:
+		return "📎 فایل پیوست"
+	}
+}
+
 func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	me, ok := middleware.UserIDFromContext(r.Context())
 	if !ok {
@@ -396,9 +529,16 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Body = strings.TrimSpace(in.Body)
-	if in.Body == "" {
-		httpx.Error(w, http.StatusBadRequest, "empty_message", "message body is required")
+	in.MediaRef = strings.TrimSpace(in.MediaRef)
+	if len(in.MediaRef) > 510 {
+		in.MediaRef = in.MediaRef[:510]
+	}
+	if in.Body == "" && in.MediaRef == "" {
+		httpx.Error(w, http.StatusBadRequest, "empty_message", "message body or media is required")
 		return
+	}
+	if in.Body == "" {
+		in.Body = previewForMedia(in.MediaRef)
 	}
 	if len([]rune(in.Body)) > 4000 {
 		httpx.Error(w, http.StatusBadRequest, "message_too_long", "message must be under 4000 characters")
