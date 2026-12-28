@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ func NewHandler(db *gorm.DB, otp ...*sms.OTPService) *Handler {
 	return &Handler{db: db, otp: otpSvc}
 }
 
+var reValidUsername = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
+
 func (h *Handler) Profile(w http.ResponseWriter, r *http.Request) {
 	id, ok := middleware.UserIDFromContext(r.Context())
 	if !ok {
@@ -35,7 +38,7 @@ func (h *Handler) Profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var user User
-	if err := h.db.Select("id", "name", "email", "phone", "phone_verified_at", "role", "is_active", "created_at", "updated_at").First(&user, id).Error; err != nil || !user.IsActive {
+	if err := h.db.Select("id", "name", "first_name", "last_name", "username", "age", "email", "phone", "phone_verified_at", "role", "is_active", "created_at", "updated_at").First(&user, id).Error; err != nil || !user.IsActive {
 		httpx.Error(w, 401, "unauthorized", "authentication required")
 		return
 	}
@@ -49,26 +52,85 @@ func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name string `json:"name"`
+		Name      string `json:"name"`
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+		Username  string `json:"username"`
+		Age       *int   `json:"age"`
 	}
 	if !decodeUser(w, r, &in) {
 		return
 	}
-	in.Name = strings.TrimSpace(in.Name)
-	if len(in.Name) < 2 || len(in.Name) > 100 {
-		httpx.Error(w, 400, "validation_error", "name must be between 2 and 100 characters")
+
+	updates := map[string]any{}
+
+	fn := strings.TrimSpace(in.FirstName)
+	ln := strings.TrimSpace(in.LastName)
+	fullName := strings.TrimSpace(in.Name)
+	if fn != "" || ln != "" {
+		if len([]rune(fn)) < 1 || len([]rune(fn)) > 60 {
+			httpx.Error(w, 400, "validation_error", "نام باید بین ۱ تا ۶۰ کاراکتر باشد")
+			return
+		}
+		if len([]rune(ln)) > 60 {
+			httpx.Error(w, 400, "validation_error", "نام خانوادگی باید حداکثر ۶۰ کاراکتر باشد")
+			return
+		}
+		updates["first_name"] = fn
+		updates["last_name"] = ln
+		updates["name"] = strings.TrimSpace(fn + " " + ln)
+	} else if fullName != "" {
+		if len([]rune(fullName)) < 2 || len([]rune(fullName)) > 100 {
+			httpx.Error(w, 400, "validation_error", "name must be between 2 and 100 characters")
+			return
+		}
+		updates["name"] = fullName
+	}
+
+	if uname := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(in.Username, "@"))); uname != "" {
+		if !reValidUsername.MatchString(uname) {
+			httpx.Error(w, 400, "invalid_username", "آیدی باید ۳ تا ۳۲ کاراکتر (حروف انگلیسی، عدد یا _) باشد")
+			return
+		}
+		var taken int64
+		_ = h.db.Model(&User{}).Where("username = ? AND id <> ?", uname, id).Count(&taken).Error
+		if taken > 0 {
+			httpx.Error(w, 409, "username_taken", "این آیدی قبلاً توسط کاربر دیگری انتخاب شده است")
+			return
+		}
+		updates["username"] = uname
+	}
+
+	if in.Age != nil {
+		if *in.Age < 3 || *in.Age > 120 {
+			httpx.Error(w, 400, "invalid_age", "سن باید بین ۳ تا ۱۲۰ سال باشد")
+			return
+		}
+		a := uint8(*in.Age)
+		updates["age"] = a
+	}
+
+	if len(updates) == 0 {
+		httpx.Error(w, 400, "validation_error", "هیچ فیلدی برای ویرایش ارسال نشده است")
 		return
 	}
-	res := h.db.Model(&User{}).Where("id = ? AND is_active = ?", id, true).Update("name", in.Name)
+
+	res := h.db.Model(&User{}).Where("id = ? AND is_active = ?", id, true).Updates(updates)
 	if res.Error != nil {
+		if strings.Contains(strings.ToLower(res.Error.Error()), "duplicate") {
+			httpx.Error(w, 409, "username_taken", "این آیدی قبلاً توسط کاربر دیگری انتخاب شده است")
+			return
+		}
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	if res.RowsAffected == 0 {
+
+	var updated User
+	if err := h.db.Select("id", "name", "first_name", "last_name", "username", "age", "email", "phone", "phone_verified_at", "role", "is_active", "created_at", "updated_at").First(&updated, id).Error; err != nil {
 		httpx.Error(w, 404, "not_found", "user not found")
 		return
 	}
-	httpx.JSON(w, 200, map[string]string{"name": in.Name})
+	httpx.JSON(w, 200, updated)
 }
 
 func (h *Handler) VerifyPhone(w http.ResponseWriter, r *http.Request) {
