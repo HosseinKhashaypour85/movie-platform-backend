@@ -1,0 +1,288 @@
+package telegramarchive
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type BotSettings struct {
+	WelcomeText    string  `json:"welcome_text"`
+	AutoPublish    bool    `json:"auto_publish"`
+	AutoCleanTitle bool    `json:"auto_clean_title"`
+	AutoFeatured   bool    `json:"auto_featured"`
+	DefaultKind    string  `json:"default_kind"`
+	CaptionFooter  string  `json:"caption_footer"`
+	ExtraAdminIDs  []int64 `json:"extra_admin_ids"`
+}
+
+func defaultBotSettings() BotSettings {
+	return BotSettings{
+		WelcomeText: "🎬 ربات هوشمند آرشیو ابری گیت\n\n" +
+			"هر فیلم، سریال، موزیک یا کتاب (PDF/EPUB) را اینجا یا در کانال فوروارد کنید.\n" +
+			"می‌توانید ابتدا پوستر و توضیحات و سپس فایل فیلم را بفرستید تا خودکار به هم متصل شوند.\n\n" +
+			"⚙️ برای شخصی‌سازی تنظیمات ربات دستور /settings را بزنید.",
+		AutoPublish:    false,
+		AutoCleanTitle: true,
+		AutoFeatured:   false,
+		DefaultKind:    "movie",
+		CaptionFooter:  "",
+		ExtraAdminIDs:  []int64{5511971794},
+	}
+}
+
+func botSettingsPath() string {
+	dir := strings.TrimSpace(os.Getenv("UPLOAD_DIR"))
+	if dir == "" {
+		dir = "/app/uploads"
+	}
+	return filepath.Join(dir, "bot_settings.json")
+}
+
+func loadBotSettings() BotSettings {
+	def := defaultBotSettings()
+	data, err := os.ReadFile(botSettingsPath())
+	if err != nil {
+		return def
+	}
+	var loaded BotSettings
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return def
+	}
+	if strings.TrimSpace(loaded.WelcomeText) == "" {
+		loaded.WelcomeText = def.WelcomeText
+	}
+	if loaded.DefaultKind != "movie" && loaded.DefaultKind != "series" && loaded.DefaultKind != "music" && loaded.DefaultKind != "book" {
+		loaded.DefaultKind = "movie"
+	}
+	return loaded
+}
+
+func (b *Bot) saveSettingsLocked() {
+	path := botSettingsPath()
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	if data, err := json.MarshalIndent(b.settings, "", "  "); err == nil {
+		_ = os.WriteFile(path, data, 0o644)
+	}
+}
+
+func (b *Bot) getSettings() BotSettings {
+	b.settingsMu.RLock()
+	defer b.settingsMu.RUnlock()
+	cp := b.settings
+	cp.ExtraAdminIDs = append([]int64(nil), b.settings.ExtraAdminIDs...)
+	return cp
+}
+
+func (b *Bot) updateSettings(fn func(s *BotSettings)) BotSettings {
+	b.settingsMu.Lock()
+	defer b.settingsMu.Unlock()
+	fn(&b.settings)
+	b.saveSettingsLocked()
+	cp := b.settings
+	cp.ExtraAdminIDs = append([]int64(nil), b.settings.ExtraAdminIDs...)
+	return cp
+}
+
+func (b *Bot) isAdmin(userID int64) bool {
+	if b.cfg.AdminIDs[userID] {
+		return true
+	}
+	b.settingsMu.RLock()
+	defer b.settingsMu.RUnlock()
+	for _, id := range b.settings.ExtraAdminIDs {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bot) allAdminIDs() []int64 {
+	set := make(map[int64]bool)
+	for id := range b.cfg.AdminIDs {
+		set[id] = true
+	}
+	b.settingsMu.RLock()
+	for _, id := range b.settings.ExtraAdminIDs {
+		set[id] = true
+	}
+	b.settingsMu.RUnlock()
+	out := make([]int64, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+var (
+	reQuotedTitle  = regexp.MustCompile(`["«《]([^"»》]{2,80})["»》]`)
+	reTitleNoise   = regexp.MustCompile(`(?i)(?:دانلود\s+فیلم|فایل\s+فیلم|فیلم\s+قدیمی|فیلم\s+سینمایی|ایرانی[_\s]قدیمی|عنوان\s+ویدیو\s*:?|نام\s+فیلم\s*:?|کیفیت\s+\S+|#\S+)`)
+	reLeadingIcons = regexp.MustCompile(`^[^\p{L}\p{N}]+`)
+)
+
+// cleanMovieTitle extracts ONLY the clean movie name when AutoCleanTitle is enabled.
+func cleanMovieTitle(raw string) string {
+	s := stripForeignLinks(raw)
+	if s == "" {
+		return "بدون عنوان"
+	}
+	if m := reQuotedTitle.FindStringSubmatch(s); len(m) == 2 {
+		q := strings.TrimSpace(m[1])
+		if len([]rune(q)) >= 2 {
+			return truncateRunes(q, 120)
+		}
+	}
+	firstLine := strings.Split(s, "\n")[0]
+	firstLine = reTitleNoise.ReplaceAllString(firstLine, " ")
+	firstLine = reLeadingIcons.ReplaceAllString(firstLine, "")
+	firstLine = strings.Trim(firstLine, " \"'«»《》-–—|:،,.\t")
+	firstLine = strings.Join(strings.Fields(firstLine), " ")
+	if firstLine == "" {
+		return truncateRunes(strings.Split(s, "\n")[0], 120)
+	}
+	return truncateRunes(firstLine, 120)
+}
+
+func onOffFa(v bool) string {
+	if v {
+		return "✅ فعال"
+	}
+	return "❌ غیرفعال"
+}
+
+func (b *Bot) settingsCardText() string {
+	s := b.getSettings()
+	admins := b.allAdminIDs()
+	adminStrs := make([]string, 0, len(admins))
+	for _, id := range admins {
+		adminStrs = append(adminStrs, strconv.FormatInt(id, 10))
+	}
+	footerPreview := s.CaptionFooter
+	if footerPreview == "" {
+		footerPreview = "ندارد"
+	}
+	return fmt.Sprintf(
+		"⚙️ تنظیمات و شخصی‌سازی ربات گیت\n\n"+
+			"⚡ انتشار خودکار بدون تأیید: %s\n"+
+			"🧹 پاکسازی خودکار عنوان (فقط اسم فیلم): %s\n"+
+			"⭐ افزودن خودکار به کاروسل ویژه: %s\n"+
+			"📂 نوع پیش‌فرض محتوا: %s\n"+
+			"🏷 امضای خودکار توضیحات: %s\n"+
+			"👥 ادمین‌های مجاز: %s",
+		onOffFa(s.AutoPublish),
+		onOffFa(s.AutoCleanTitle),
+		onOffFa(s.AutoFeatured),
+		kindLabelFa(s.DefaultKind),
+		truncateRunes(footerPreview, 60),
+		strings.Join(adminStrs, " ، "),
+	)
+}
+
+func (b *Bot) settingsCardKeyboard() map[string]any {
+	s := b.getSettings()
+	return map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "⚡ انتشار خودکار: " + onOffFa(s.AutoPublish), "callback_data": "cfg:toggle_autopub"},
+			},
+			{
+				{"text": "🧹 پاکسازی خودکار عنوان: " + onOffFa(s.AutoCleanTitle), "callback_data": "cfg:toggle_clean"},
+			},
+			{
+				{"text": "⭐ ویژه کاروسل خودکار: " + onOffFa(s.AutoFeatured), "callback_data": "cfg:toggle_featured"},
+			},
+			{
+				{"text": "📂 تغییر نوع پیش‌فرض (" + kindLabelFa(s.DefaultKind) + ")", "callback_data": "cfg:cycle_kind"},
+			},
+			{
+				{"text": "📝 ویرایش پیام خوش‌آمد", "callback_data": "cfg:edit_welcome"},
+				{"text": "🏷 ویرایش امضای توضیحات", "callback_data": "cfg:edit_footer"},
+			},
+			{
+				{"text": "➕ افزودن ادمین جدید", "callback_data": "cfg:add_admin"},
+				{"text": "➖ حذف ادمین", "callback_data": "cfg:rem_admin"},
+			},
+			{
+				{"text": "🔄 بازگشت به پیش‌فرض", "callback_data": "cfg:reset"},
+			},
+		},
+	}
+}
+
+func (b *Bot) handleSettingsCallback(ctx context.Context, cq *CallbackQuery, action string) {
+	userID := cq.From.ID
+	chatID := userID
+	msgID := 0
+	if cq.Message != nil {
+		chatID = cq.Message.Chat.ID
+		msgID = cq.Message.MessageID
+	}
+
+	switch action {
+	case "open":
+		b.answerCallback(ctx, cq.ID, "⚙️ تنظیمات ربات")
+		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
+		return
+	case "toggle_autopub":
+		b.updateSettings(func(s *BotSettings) { s.AutoPublish = !s.AutoPublish })
+		b.answerCallback(ctx, cq.ID, "به‌روزرسانی شد ✅")
+	case "toggle_clean":
+		b.updateSettings(func(s *BotSettings) { s.AutoCleanTitle = !s.AutoCleanTitle })
+		b.answerCallback(ctx, cq.ID, "به‌روزرسانی شد ✅")
+	case "toggle_featured":
+		b.updateSettings(func(s *BotSettings) { s.AutoFeatured = !s.AutoFeatured })
+		b.answerCallback(ctx, cq.ID, "به‌روزرسانی شد ✅")
+	case "cycle_kind":
+		order := []string{"movie", "series", "music", "book"}
+		b.updateSettings(func(s *BotSettings) {
+			next := "movie"
+			for i, k := range order {
+				if k == s.DefaultKind {
+					next = order[(i+1)%len(order)]
+					break
+				}
+			}
+			s.DefaultKind = next
+		})
+		b.answerCallback(ctx, cq.ID, "نوع پیش‌فرض تغییر کرد ✅")
+	case "edit_welcome":
+		b.setEditState(userID, editState{SubID: 0, Field: "cfg_welcome"})
+		b.answerCallback(ctx, cq.ID, "متن خوش‌آمد را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "📝 متن جدید پیام خوش‌آمدگویی (/start) را ارسال کنید:")
+		return
+	case "edit_footer":
+		b.setEditState(userID, editState{SubID: 0, Field: "cfg_footer"})
+		b.answerCallback(ctx, cq.ID, "متن امضا را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "🏷 متن امضا/فوتر خودکار توضیحات را بفرستید (برای حذف امضا کلمه «حذف» را بفرستید):")
+		return
+	case "add_admin":
+		b.setEditState(userID, editState{SubID: 0, Field: "cfg_add_admin"})
+		b.answerCallback(ctx, cq.ID, "آیدی عددی ادمین را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "👤 آیدی عددی تلگرام ادمین جدید را ارسال کنید (مثلاً 5511971794):")
+		return
+	case "rem_admin":
+		b.setEditState(userID, editState{SubID: 0, Field: "cfg_rem_admin"})
+		b.answerCallback(ctx, cq.ID, "آیدی عددی ادمین را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "🗑 آیدی عددی ادمینی که می‌خواهید از لیست ادمین‌های اضافه حذف شود را ارسال کنید:")
+		return
+	case "reset":
+		b.updateSettings(func(s *BotSettings) {
+			curAdmins := append([]int64(nil), s.ExtraAdminIDs...)
+			*s = defaultBotSettings()
+			s.ExtraAdminIDs = curAdmins
+		})
+		b.answerCallback(ctx, cq.ID, "تنظیمات به پیش‌فرض برگشت ✅")
+	}
+
+	if msgID > 0 {
+		_ = b.editMessageText(ctx, chatID, msgID, b.settingsCardText(), b.settingsCardKeyboard())
+	}
+}

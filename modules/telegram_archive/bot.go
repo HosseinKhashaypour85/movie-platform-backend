@@ -108,6 +108,9 @@ type Bot struct {
 
 	draftMu sync.Mutex
 	drafts  map[int64]*pendingPosterDraft
+
+	settingsMu sync.RWMutex
+	settings   BotSettings
 }
 
 func newTelegramHTTPClient(timeout time.Duration) *http.Client {
@@ -145,6 +148,7 @@ func NewBot(db *gorm.DB, cfg Config) *Bot {
 		client:    newTelegramHTTPClient(40 * time.Second),
 		editState: make(map[int64]editState),
 		drafts:    make(map[int64]*pendingPosterDraft),
+		settings:  loadBotSettings(),
 	}
 }
 
@@ -589,7 +593,7 @@ func kindPickerKeyboard(subID uint) map[string]any {
 func (b *Bot) notifyAdminsForConfirm(ctx context.Context, sub Submission) {
 	text := confirmCardText(sub)
 	kb := confirmCardKeyboard(sub.ID, sub.Kind)
-	for adminID := range b.cfg.AdminIDs {
+	for _, adminID := range b.allAdminIDs() {
 		_ = b.sendMessageWithMarkup(ctx, adminID, text, kb)
 	}
 }
@@ -746,7 +750,7 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 
 func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 	userID := cq.From.ID
-	if !b.cfg.AdminIDs[userID] {
+	if !b.isAdmin(userID) {
 		b.answerCallback(ctx, cq.ID, "⛔ دسترسی ندارید")
 		return
 	}
@@ -757,6 +761,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		return
 	}
 	action := parts[0]
+	if action == "cfg" {
+		b.handleSettingsCallback(ctx, cq, parts[1])
+		return
+	}
 	subID64, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil || subID64 == 0 {
 		b.answerCallback(ctx, cq.ID, "شناسه نامعتبر")
@@ -1082,7 +1090,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	userID := msg.From.ID
 	chatID := msg.Chat.ID
 
-	if !b.cfg.AdminIDs[userID] {
+	if !b.isAdmin(userID) {
 		_ = b.sendMessage(ctx, chatID, "⛔ دسترسی ندارید.")
 		return
 	}
@@ -1091,16 +1099,83 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	if text == "/start" || text == "/help" {
 		b.clearEditState(userID)
-		_ = b.sendMessage(ctx, chatID,
-			"🎬 ربات هوشمند آرشیو ابری گیت (Gate Play)\n\n"+
-				"هر فیلم، سریال، موزیک یا کتاب (PDF/EPUB) را در کانال @gate_play یا همین‌جا فوروارد کنید.\n"+
-				"ربات قبل از انتشار از شما تأیید می‌گیرد و می‌توانید عنوان، پوستر، توضیحات و نوع محتوا را ویرایش کنید.",
-		)
+		s := b.getSettings()
+		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText, map[string]any{
+			"inline_keyboard": [][]map[string]any{
+				{
+					{"text": "⚙️ تنظیمات و شخصی‌سازی ربات", "callback_data": "cfg:open"},
+				},
+			},
+		})
 		return
 	}
 
-	// Handle active edit state (title / desc / poster)
+	if text == "/settings" || text == "/customize" || text == "/config" {
+		b.clearEditState(userID)
+		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
+		return
+	}
+
+	// Handle active edit state (bot settings or submission title / desc / poster / episode)
 	if st, editing := b.getEditState(userID); editing {
+		if strings.HasPrefix(st.Field, "cfg_") {
+			switch st.Field {
+			case "cfg_welcome":
+				if text == "" {
+					_ = b.sendMessage(ctx, chatID, "لطفاً متن جدید را ارسال کنید.")
+					return
+				}
+				b.updateSettings(func(s *BotSettings) { s.WelcomeText = text })
+				b.clearEditState(userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, "✅ پیام خوش‌آمدگویی ذخیره شد!\n\n"+b.settingsCardText(), b.settingsCardKeyboard())
+				return
+			case "cfg_footer":
+				val := text
+				if val == "حذف" || strings.EqualFold(val, "none") || val == "-" {
+					val = ""
+				}
+				b.updateSettings(func(s *BotSettings) { s.CaptionFooter = val })
+				b.clearEditState(userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, "✅ امضای توضیحات ذخیره شد!\n\n"+b.settingsCardText(), b.settingsCardKeyboard())
+				return
+			case "cfg_add_admin":
+				newID, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+				if err != nil || newID <= 0 {
+					_ = b.sendMessage(ctx, chatID, "لطفاً یک آیدی عددی معتبر ارسال کنید (مثلاً 5511971794).")
+					return
+				}
+				b.updateSettings(func(s *BotSettings) {
+					for _, ex := range s.ExtraAdminIDs {
+						if ex == newID {
+							return
+						}
+					}
+					s.ExtraAdminIDs = append(s.ExtraAdminIDs, newID)
+				})
+				b.clearEditState(userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ ادمین %d اضافه شد!\n\n", newID)+b.settingsCardText(), b.settingsCardKeyboard())
+				return
+			case "cfg_rem_admin":
+				remID, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+				if err != nil || remID <= 0 {
+					_ = b.sendMessage(ctx, chatID, "لطفاً یک آیدی عددی معتبر ارسال کنید.")
+					return
+				}
+				b.updateSettings(func(s *BotSettings) {
+					kept := make([]int64, 0, len(s.ExtraAdminIDs))
+					for _, ex := range s.ExtraAdminIDs {
+						if ex != remID {
+							kept = append(kept, ex)
+						}
+					}
+					s.ExtraAdminIDs = kept
+				})
+				b.clearEditState(userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ ادمین %d از لیست اضافه حذف شد.\n\n", remID)+b.settingsCardText(), b.settingsCardKeyboard())
+				return
+			}
+		}
+
 		var sub Submission
 		if err := b.db.First(&sub, st.SubID).Error; err != nil {
 			b.clearEditState(userID)
@@ -1250,7 +1325,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
+	botCfg := b.getSettings()
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
+	if kind == "movie" && botCfg.DefaultKind != "" && botCfg.DefaultKind != "movie" {
+		kind = botCfg.DefaultKind
+	}
 
 	submission := Submission{
 		TelegramChatID: chatID,
@@ -1261,10 +1340,21 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		Caption:        caption,
 		TelegramFileID: truncateRunes(fileID, 990),
 		FileType:       truncateRunes(fileType, 48),
+		IsFeatured:     botCfg.AutoFeatured,
 		Status:         "pending",
 	}
 	// Step 2: Automatically attach buffered Poster & Description from Message 1
 	paired := applyPosterDraft(&submission, b.consumePosterDraft(chatID))
+	if botCfg.AutoCleanTitle {
+		submission.Title = cleanMovieTitle(submission.Title)
+	}
+	if footer := strings.TrimSpace(botCfg.CaptionFooter); footer != "" && !strings.Contains(submission.Caption, footer) {
+		if submission.Caption == "" {
+			submission.Caption = footer
+		} else {
+			submission.Caption = submission.Caption + "\n\n" + footer
+		}
+	}
 	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
@@ -1282,6 +1372,17 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
 		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
 		submission.SourceURL = streamPath
+	}
+
+	if botCfg.AutoPublish {
+		if err := b.publishSubmission(ctx, &submission); err == nil {
+			_ = b.sendMessage(
+				ctx,
+				chatID,
+				fmt.Sprintf("⚡ انتشار خودکار انجام شد!\n\n🆔 شناسه: #%d\n📌 عنوان: %s\n📂 بخش: %s", submission.ID, submission.Title, kindLabelFa(submission.Kind)),
+			)
+			return
+		}
 	}
 
 	prefix := ""
