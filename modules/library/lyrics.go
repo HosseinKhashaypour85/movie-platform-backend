@@ -134,22 +134,46 @@ func fetchLyricsFromURL(ctx context.Context, rawURL string) string {
 	return ""
 }
 
+var reLRCTimestamp = regexp.MustCompile(`\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]`)
+
+func hasLRCTimestamps(text string) bool {
+	return len(reLRCTimestamp.FindAllString(text, 3)) >= 2
+}
+
+func cleanMusicQuery(s string) string {
+	s = strings.TrimSpace(s)
+	// Strip common suffixes like (Official Audio), [320], - MP3
+	reNoise := regexp.MustCompile(`(?i)\s*[\(\[](?:official|lyric|audio|video|hd|hq|320|128|mp3|remix|live)[^\)\]]*[\)\]]`)
+	s = reNoise.ReplaceAllString(s, " ")
+	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+}
+
 // fetchSyncedLRCFromLRCLib queries lrclib.net for timestamped [mm:ss.xx] LRC lyrics by title & artist.
 func fetchSyncedLRCFromLRCLib(ctx context.Context, title, artist string) (lyrics string, synced bool) {
-	title = strings.TrimSpace(title)
-	artist = strings.TrimSpace(artist)
+	title = cleanMusicQuery(title)
+	artist = cleanMusicQuery(artist)
 	if title == "" {
 		return "", false
 	}
 
-	q := url.Values{}
-	q.Set("track_name", title)
+	endpoints := make([]string, 0, 2)
+	q1 := url.Values{}
+	q1.Set("track_name", title)
 	if artist != "" {
-		q.Set("artist_name", artist)
+		q1.Set("artist_name", artist)
 	}
-	endpoint := "https://lrclib.net/api/search?" + q.Encode()
+	endpoints = append(endpoints, "https://lrclib.net/api/search?"+q1.Encode())
 
-	trySearch := func(useProxy bool) (string, bool, bool) {
+	// Fuzzy fallback query if exact track_name/artist_name misses
+	q2 := url.Values{}
+	if artist != "" {
+		q2.Set("q", title+" "+artist)
+	} else {
+		q2.Set("q", title)
+	}
+	endpoints = append(endpoints, "https://lrclib.net/api/search?"+q2.Encode())
+
+	trySearch := func(endpoint string, useProxy bool) (string, bool, bool) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return "", false, false
@@ -183,11 +207,26 @@ func fetchSyncedLRCFromLRCLib(ctx context.Context, title, artist string) (lyrics
 		return "", false, true
 	}
 
-	if lyr, isSynced, ok := trySearch(true); ok && lyr != "" {
-		return lyr, isSynced
+	var plainFallback string
+	for _, ep := range endpoints {
+		if lyr, isSynced, ok := trySearch(ep, true); ok && lyr != "" {
+			if isSynced {
+				return lyr, true
+			}
+			if plainFallback == "" {
+				plainFallback = lyr
+			}
+		} else if lyr, isSynced, ok := trySearch(ep, false); ok && lyr != "" {
+			if isSynced {
+				return lyr, true
+			}
+			if plainFallback == "" {
+				plainFallback = lyr
+			}
+		}
 	}
-	if lyr, isSynced, ok := trySearch(false); ok && lyr != "" {
-		return lyr, isSynced
+	if plainFallback != "" {
+		return plainFallback, false
 	}
 	return "", false
 }

@@ -19,6 +19,7 @@ import (
 	"movie-platform/modules/ads"
 	"movie-platform/modules/auth"
 	"movie-platform/modules/catalog"
+	"movie-platform/modules/direct"
 	"movie-platform/modules/engagement"
 	"movie-platform/modules/feed"
 	"movie-platform/modules/games"
@@ -88,6 +89,7 @@ func main() {
 			&telegramarchive.Submission{},
 			&library.Book{},
 			&library.MusicTrack{},
+			&direct.DirectMessage{},
 		); err != nil {
 			logger.Error("migration failed", "error", err)
 			os.Exit(1)
@@ -132,6 +134,7 @@ func main() {
 	notificationHandler := notifications.NewHandler(db)
 	telegramArchiveHandler := telegramarchive.NewHandler(db, telegramCfg)
 	libraryHandler := library.NewHandler(db)
+	directHandler := direct.NewHandler(db)
 	feedHandler := feed.NewHandler(db)
 	gamesHandler := games.NewHandler()
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
@@ -189,6 +192,7 @@ func main() {
 		livetv.RegisterPublicRoutes(r, liveTvHandler)
 		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
 		watchparty.RegisterLiveRoutes(r, wpLiveHub)
+		direct.RegisterWSRoutes(r, directHandler, cfg.JWTSecret, cfg.JWTIssuer)
 
 		r.Group(func(std chi.Router) {
 			std.Use(middleware.BodyLimit(1<<20), middleware.Timeout(15*time.Second))
@@ -222,6 +226,7 @@ func main() {
 				engagement.RegisterProtectedRoutes(p, engagementHandler)
 				watchparty.RegisterRoutes(p, wpHandler)
 				watchparty.RegisterWebSocketRoute(p, wpHub)
+				direct.RegisterProtectedRoutes(p, directHandler)
 			})
 		})
 	})

@@ -57,6 +57,7 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/books/{id}", h.GetPublicBook)
 	r.Get("/music", h.ListPublicMusic)
 	r.Get("/music/{id}", h.GetPublicMusic)
+	r.Get("/music/{id}/synced-lyrics", h.GetSyncedMusicLyrics)
 }
 
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
@@ -68,6 +69,7 @@ func RegisterAdminRoutes(r chi.Router, h *Handler) {
 
 		a.Get("/admin/music", h.ListAdminMusic)
 		a.Post("/admin/music", h.CreateMusic)
+		a.Put("/admin/music/{id}/lyrics", h.UpdateMusicLyrics)
 		a.Post("/admin/music/fetch-lyrics", h.FetchLyrics)
 		a.Delete("/admin/music/{id}", h.DeleteMusic)
 	})
@@ -155,6 +157,8 @@ func (h *Handler) ServeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	http.ServeFile(w, r, fullPath)
 }
 
@@ -344,6 +348,62 @@ func (h *Handler) CreateMusic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, row)
+}
+
+func (h *Handler) GetSyncedMusicLyrics(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.Error(w, http.StatusBadRequest, "invalid_id", "invalid music id")
+		return
+	}
+	var item MusicTrack
+	if err := h.db.Where("id = ? AND is_published = ?", id, true).First(&item).Error; err != nil {
+		httpx.Error(w, http.StatusNotFound, "not_found", "music track not found")
+		return
+	}
+	if hasLRCTimestamps(item.Lyrics) {
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"synced": true,
+			"source": "db",
+			"lyrics": item.Lyrics,
+		})
+		return
+	}
+	// Try to auto-upgrade untimed lyrics using LRCLIB synced LRC and persist to DB if found.
+	if syncedLyr, isSynced := fetchSyncedLRCFromLRCLib(r.Context(), item.Title, item.Artist); isSynced && syncedLyr != "" {
+		_ = h.db.Model(&MusicTrack{}).Where("id = ?", item.ID).Update("lyrics", syncedLyr).Error
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"synced": true,
+			"source": "lrclib",
+			"lyrics": syncedLyr,
+		})
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"synced": false,
+		"source": "plain",
+		"lyrics": item.Lyrics,
+	})
+}
+
+func (h *Handler) UpdateMusicLyrics(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id == 0 {
+		httpx.Error(w, http.StatusBadRequest, "invalid_id", "invalid music id")
+		return
+	}
+	var in struct {
+		Lyrics string `json:"lyrics"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
+	if err := h.db.Model(&MusicTrack{}).Where("id = ?", id).Update("lyrics", strings.TrimSpace(in.Lyrics)).Error; err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "internal_error", "could not update lyrics")
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "synced": hasLRCTimestamps(in.Lyrics)})
 }
 
 func (h *Handler) DeleteMusic(w http.ResponseWriter, r *http.Request) {
