@@ -111,6 +111,9 @@ type Bot struct {
 
 	settingsMu sync.RWMutex
 	settings   BotSettings
+
+	modeMu      sync.Mutex
+	uploadModes map[int64]*uploadSession
 }
 
 func newTelegramHTTPClient(timeout time.Duration) *http.Client {
@@ -143,12 +146,13 @@ func newTelegramHTTPClient(timeout time.Duration) *http.Client {
 
 func NewBot(db *gorm.DB, cfg Config) *Bot {
 	return &Bot{
-		db:        db,
-		cfg:       cfg,
-		client:    newTelegramHTTPClient(40 * time.Second),
-		editState: make(map[int64]editState),
-		drafts:    make(map[int64]*pendingPosterDraft),
-		settings:  loadBotSettings(),
+		db:          db,
+		cfg:         cfg,
+		client:      newTelegramHTTPClient(40 * time.Second),
+		editState:   make(map[int64]editState),
+		drafts:      make(map[int64]*pendingPosterDraft),
+		settings:    loadBotSettings(),
+		uploadModes: make(map[int64]*uploadSession),
 	}
 }
 
@@ -765,6 +769,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		b.handleSettingsCallback(ctx, cq, parts[1])
 		return
 	}
+	if action == "mode" {
+		b.handleModeCallback(ctx, cq, parts)
+		return
+	}
 	subID64, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil || subID64 == 0 {
 		b.answerCallback(ctx, cq.ID, "شناسه نامعتبر")
@@ -1100,13 +1108,20 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	if text == "/start" || text == "/help" {
 		b.clearEditState(userID)
 		s := b.getSettings()
-		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText, map[string]any{
-			"inline_keyboard": [][]map[string]any{
-				{
-					{"text": "⚙️ تنظیمات و شخصی‌سازی ربات", "callback_data": "cfg:open"},
-				},
-			},
-		})
+		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText, uploadModePickerKeyboard())
+		return
+	}
+
+	if text == "/upload" || text == "/mode" || text == "/new" {
+		b.clearEditState(userID)
+		_ = b.sendMessageWithMarkup(ctx, chatID, "📤 ابتدا نوع محتوایی که می‌خواهید ارسال کنید را انتخاب کنید:", uploadModePickerKeyboard())
+		return
+	}
+
+	if text == "/done" || text == "/cancel" {
+		b.clearEditState(userID)
+		b.setUploadSession(userID, nil)
+		_ = b.sendMessageWithMarkup(ctx, chatID, "✅ حالت ارسال دسته‌ای بسته شد.", uploadModePickerKeyboard())
 		return
 	}
 
@@ -1116,8 +1131,35 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	// Handle active edit state (bot settings or submission title / desc / poster / episode)
+	// Handle active edit state (bot settings, batch series name, or submission title / desc / poster / episode)
 	if st, editing := b.getEditState(userID); editing {
+		if st.Field == "mode_series_name" {
+			seriesName := cleanMovieTitle(text)
+			if seriesName == "" || seriesName == "بدون عنوان" {
+				_ = b.sendMessage(ctx, chatID, "لطفاً نام معتبر سریال را ارسال کنید.")
+				return
+			}
+			seriesName = truncateRunes(seriesName, 180)
+			b.clearEditState(userID)
+			b.setUploadSession(userID, &uploadSession{
+				Kind:        "series",
+				SeriesKey:   seriesName,
+				Season:      1,
+				NextEpisode: 1,
+			})
+			_ = b.sendMessageWithMarkup(
+				ctx,
+				chatID,
+				fmt.Sprintf(
+					"📺 سریال «%s» آماده دریافت است!\n\n"+
+						"۱) اگر پوستر و توضیحات دارید، اول عکس پوستر را بفرستید تا روی همه قسمت‌ها اعمال شود.\n"+
+						"۲) سپس تمام قسمت‌های سریال را پشت سر هم فوروارد کنید تا همه به‌صورت خودکار و منظم زیر همین سریال منتشر شوند.",
+					seriesName,
+				),
+				activeBatchKeyboard("series"),
+			)
+			return
+		}
 		if strings.HasPrefix(st.Field, "cfg_") {
 			switch st.Field {
 			case "cfg_welcome":
@@ -1296,7 +1338,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		caption = stripForeignLinks(text)
 	}
 
-	// Step 1: Photo (poster) or text-only info message -> automatically buffer for Message 2 (the movie/file)
+	activeMode := b.getUploadSession(userID)
+
+	// Step 1: Photo (poster) or text-only info message -> attach to active Series batch OR buffer for Message 2
 	if fileID == "" || fileType == "photo" {
 		var posterURL string
 		if len(msg.Photo) > 0 {
@@ -1305,7 +1349,27 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				posterURL = u
 			}
 		}
+		if activeMode != nil && activeMode.Kind == "series" && activeMode.SeriesKey != "" {
+			b.updateUploadSession(userID, func(s *uploadSession) {
+				if posterURL != "" {
+					s.PosterURL = posterURL
+				}
+				if caption != "" {
+					s.Caption = caption
+				}
+			})
+			_ = b.sendMessageWithMarkup(
+				ctx,
+				chatID,
+				fmt.Sprintf("🖼 پوستر و توضیحات برای تمام قسمت‌های سریال «%s» ثبت شد!\n\n📤 حالا قسمت‌های سریال را پشت سر هم فوروارد کنید.", activeMode.SeriesKey),
+				activeBatchKeyboard("series"),
+			)
+			return
+		}
 		t, k := detectKindAndTitle(msg, "", "", caption)
+		if activeMode != nil && activeMode.Kind != "" {
+			k = activeMode.Kind
+		}
 		b.setPosterDraft(chatID, &pendingPosterDraft{
 			PosterURL: posterURL,
 			Title:     t,
@@ -1327,8 +1391,69 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	botCfg := b.getSettings()
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
-	if kind == "movie" && botCfg.DefaultKind != "" && botCfg.DefaultKind != "movie" {
+	if activeMode != nil && activeMode.Kind != "" {
+		kind = activeMode.Kind
+	} else if kind == "movie" && botCfg.DefaultKind != "" && botCfg.DefaultKind != "movie" {
 		kind = botCfg.DefaultKind
+	}
+
+	// Fast Batch Series Mode: automatically unify every forwarded episode under activeMode.SeriesKey!
+	if activeMode != nil && activeMode.Kind == "series" && activeMode.SeriesKey != "" {
+		_, parsedSeason, parsedEp := parseSeriesMeta(fileName+" "+title, caption)
+		sNum := activeMode.Season
+		if parsedSeason > 0 {
+			sNum = parsedSeason
+		}
+		eNum := activeMode.NextEpisode
+		if parsedEp > 0 {
+			eNum = parsedEp
+		}
+		if eNum <= 0 {
+			eNum = 1
+		}
+		epCaption := activeMode.Caption
+		if epCaption == "" {
+			epCaption = caption
+		}
+		submission := Submission{
+			TelegramChatID: chatID,
+			TelegramMsgID:  msg.MessageID,
+			TelegramUserID: userID,
+			Kind:           "series",
+			SeriesKey:      truncateRunes(activeMode.SeriesKey, 190),
+			SeasonNumber:   sNum,
+			EpisodeNumber:  eNum,
+			Title:          truncateRunes(fmt.Sprintf("%s - فصل %d قسمت %d", activeMode.SeriesKey, sNum, eNum), 240),
+			Caption:        epCaption,
+			AdminNote:      activeMode.PosterURL,
+			TelegramFileID: truncateRunes(fileID, 990),
+			FileType:       truncateRunes(fileType, 48),
+			IsFeatured:     botCfg.AutoFeatured,
+			Status:         "approved",
+		}
+		if err := b.db.Create(&submission).Error; err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+				_ = b.sendMessage(ctx, chatID, "این فایل قبلاً ثبت شده است.")
+				return
+			}
+			log.Printf("failed to save batch episode: %v", err)
+			_ = b.sendMessage(ctx, chatID, "خطا در ذخیره قسمت سریال.")
+			return
+		}
+		streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
+		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
+		b.updateUploadSession(userID, func(s *uploadSession) {
+			s.Season = sNum
+			s.NextEpisode = eNum + 1
+			s.Count++
+		})
+		_ = b.sendMessageWithMarkup(
+			ctx,
+			chatID,
+			fmt.Sprintf("✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد! (شناسه #%d)\nمی‌توانید قسمت بعدی را فوروارد کنید یا پایان را بزنید.", eNum, sNum, activeMode.SeriesKey, submission.ID),
+			activeBatchKeyboard("series"),
+		)
+		return
 	}
 
 	submission := Submission{
