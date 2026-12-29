@@ -120,7 +120,7 @@ func RegisterLiveRoutes(r chi.Router, h *LiveHub) {
 
 func RegisterAdminLiveRoutes(r chi.Router, h *LiveHub) {
 	r.Group(func(admin chi.Router) {
-		admin.Use(middleware.RequireRole("admin"))
+		admin.Use(middleware.RequireRole("admin", "super_admin"))
 		admin.Get("/admin/watch-party/rooms", h.AdminListRooms)
 		admin.Post("/admin/watch-party/rooms", h.AdminCreateRoom)
 		admin.Patch("/admin/watch-party/status", h.AdminToggleGlobalStatus)

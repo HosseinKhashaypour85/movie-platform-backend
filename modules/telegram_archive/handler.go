@@ -882,7 +882,7 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
 	r.Group(func(admin chi.Router) {
-		admin.Use(middleware.RequireRole("admin"))
+		admin.Use(middleware.RequireRole("admin", "super_admin"))
 		admin.Get("/admin/telegram-archive/channels", h.ListChannels)
 		admin.Post("/admin/telegram-archive/channels", h.CreateChannel)
 		admin.Post("/admin/telegram-archive/channels/{id}/sync", h.SyncChannel)
