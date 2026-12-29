@@ -255,10 +255,12 @@ func decodeUser(w http.ResponseWriter, r *http.Request, dst any) bool {
 func RegisterRoutes(r interface {
 	Get(string, http.HandlerFunc)
 	Patch(string, http.HandlerFunc)
+	Put(string, http.HandlerFunc)
 	Post(string, http.HandlerFunc)
 }, h *Handler) {
 	r.Get("/profile", h.Profile)
 	r.Patch("/profile", h.UpdateProfile)
+	r.Put("/profile", h.UpdateProfile)
 	r.Post("/profile/change-password", h.ChangePassword)
 	r.Post("/profile/verify-phone", h.VerifyPhone)
 }
