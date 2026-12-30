@@ -8,7 +8,17 @@ import (
 	"strings"
 )
 
-var qualityRegex = regexp.MustCompile(`(?i)\b(2160p|4k|1080p|720p|480p|360p|240p|uhd|fhd|hd)\b`)
+var (
+	qualityRegex = regexp.MustCompile(`(?i)\b(2160p|4k|1080p|720p|480p|360p|240p|uhd|fhd|hd)\b`)
+	age18Regex   = regexp.MustCompile(`(?i)(18\+|21\+|24\+|25\+|\+18|\+21|\+24|\+25|بزرگسال|محدودیت\s*سنی|ممنوعه|اروتیک)`)
+)
+
+func detectAgeRating(raw string) string {
+	if age18Regex.MatchString(raw) {
+		return "18+"
+	}
+	return "16+"
+}
 
 func normalizeQuality(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))

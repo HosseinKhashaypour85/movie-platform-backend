@@ -37,20 +37,71 @@ var (
 	reForeignURL   = regexp.MustCompile(`(?i)(?:https?://\S+|www\.\S+|(?:t\.me|telegram\.me|instagram\.com|youtube\.com|youtu\.be)/\S+)`)
 	reForeignTag   = regexp.MustCompile(`@[A-Za-z0-9_]{3,}`)
 	reMultiBlankLn = regexp.MustCompile(`\n{3,}`)
+	rePromoLine    = regexp.MustCompile(`(?i)(کانال\s*تلگرام|انتشار\s*شده\s*از\s*کانال|عضویت\s*در\s*کانال|سینما\s*شب|^\s*#?فیلم[_\s]ممنوعه\s*$)`)
+	reHashtagWord  = regexp.MustCompile(`#([\p{L}\p{N}_]+)`)
 )
 
-// stripForeignLinks removes any external URLs, Telegram links, and @channel handles from captions/titles.
+func isEmojiOrNoiseRune(r rune) bool {
+	if r == '\u0640' || r == '\uFE0E' || r == '\uFE0F' || r == '\u200D' ||
+		(r >= 0x2066 && r <= 0x2069) || (r >= 0x202A && r <= 0x202E) ||
+		r == '\u200E' || r == '\u200F' {
+		return true
+	}
+	if (r >= 0x1F1E0 && r <= 0x1FAFF) ||
+		(r >= 0x2600 && r <= 0x27BF) ||
+		(r >= 0x2300 && r <= 0x23FF) ||
+		(r >= 0x2B00 && r <= 0x2BFF) ||
+		(r >= 0x25AA && r <= 0x25FE) ||
+		r == 0x203C || r == 0x2049 || r == 0x2122 || r == 0x2139 ||
+		(r >= 0x2194 && r <= 0x21AA) {
+		return true
+	}
+	return false
+}
+
+// stripEmojis removes all Unicode emojis, pictographs, variation selectors, bidi isolates, and kashida.
+func stripEmojis(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if isEmojiOrNoiseRune(r) {
+			continue
+		}
+		if r == '\u00A0' {
+			b.WriteRune(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	s := strings.ReplaceAll(b.String(), "**", "")
+	return s
+}
+
+// stripForeignLinks removes external URLs, @handles, emojis, hashtags, and Telegram promo lines for sleek formatting.
 func stripForeignLinks(raw string) string {
-	s := reForeignURL.ReplaceAllString(raw, "")
+	s := stripEmojis(raw)
+	s = reForeignURL.ReplaceAllString(s, "")
 	s = reForeignTag.ReplaceAllString(s, "")
 	lines := strings.Split(s, "\n")
 	cleaned := make([]string, 0, len(lines))
+	seen := make(map[string]bool, len(lines))
 	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		// Drop lines that only had promo icons/arrows pointing to a removed link
-		if t == "" || t == "🆔" || t == "🔗" || t == "👇" || t == "👈" || t == "➡️" || t == "⬅️" || t == "|" || t == "-" {
+		ln = reHashtagWord.ReplaceAllStringFunc(ln, func(m string) string {
+			return strings.ReplaceAll(strings.TrimPrefix(m, "#"), "_", " ")
+		})
+		ln = strings.ReplaceAll(ln, "_", " ")
+		t := strings.Join(strings.Fields(ln), " ")
+		t = strings.Trim(t, " \t|-–—•·:")
+		if t == "" || rePromoLine.MatchString(t) {
 			continue
 		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
 		cleaned = append(cleaned, t)
 	}
 	res := strings.Join(cleaned, "\n")
@@ -1474,7 +1525,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		TelegramUserID: userID,
 		Kind:           truncateRunes(kind, 20),
 		Quality:        detectedQ,
-		AgeRating:      "16+",
+		AgeRating:      detectAgeRating(title + " " + caption),
 		Title:          truncateRunes(title, 240),
 		Caption:        caption,
 		TelegramFileID: truncateRunes(fileID, 990),

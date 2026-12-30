@@ -129,26 +129,35 @@ var (
 )
 
 // cleanMovieTitle extracts ONLY the clean movie name when AutoCleanTitle is enabled.
+var (
+	reForbiddenPrefix = regexp.MustCompile(`^(?:دانلود\s*)?(?:فایل\s*)?(?:فیلم\s*قدیمی|فیلم\s*کوتاه|فیلم\s*بزرگسالان|فیلم\s*ممنوعه|فیلم|ممنوعه|رمان)\s*[:：\-]?\s*`)
+	reTitleQualityTag = regexp.MustCompile(`(?i)(?:\(\s*(?:2160p|4k|1080p|720p|480p|360p)\s*\)|\b(?:2160p|4k|1080p|720p|480p|360p)\b)`)
+)
+
 func cleanMovieTitle(raw string) string {
 	s := stripForeignLinks(raw)
 	if s == "" {
 		return "بدون عنوان"
 	}
 	if m := reQuotedTitle.FindStringSubmatch(s); len(m) == 2 {
-		q := strings.TrimSpace(m[1])
-		if len([]rune(q)) >= 2 {
+		q := strings.TrimSpace(stripEmojis(m[1]))
+		if len([]rune(q)) >= 2 && q != "ممنوعه" && q != "فیلم ممنوعه" {
 			return truncateRunes(q, 120)
 		}
 	}
-	firstLine := strings.Split(s, "\n")[0]
-	firstLine = reTitleNoise.ReplaceAllString(firstLine, " ")
-	firstLine = reLeadingIcons.ReplaceAllString(firstLine, "")
-	firstLine = strings.Trim(firstLine, " \"'«»《》-–—|:،,.\t")
-	firstLine = strings.Join(strings.Fields(firstLine), " ")
-	if firstLine == "" {
-		return truncateRunes(strings.Split(s, "\n")[0], 120)
+	lines := strings.Split(s, "\n")
+	for _, ln := range lines {
+		cand := reForbiddenPrefix.ReplaceAllString(strings.TrimSpace(ln), "")
+		cand = reTitleNoise.ReplaceAllString(cand, " ")
+		cand = reTitleQualityTag.ReplaceAllString(cand, " ")
+		cand = reLeadingIcons.ReplaceAllString(cand, "")
+		cand = strings.Trim(cand, " \"'«»《》“”-–—|:،,.\t!؟?")
+		cand = strings.Join(strings.Fields(cand), " ")
+		if cand != "" && cand != "ممنوعه" && cand != "فیلم ممنوعه" && cand != "فیلم" && cand != "رمان" {
+			return truncateRunes(cand, 120)
+		}
 	}
-	return truncateRunes(firstLine, 120)
+	return "بدون عنوان"
 }
 
 func onOffFa(v bool) string {
