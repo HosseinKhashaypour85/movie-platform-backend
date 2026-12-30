@@ -30,6 +30,8 @@ type Submission struct {
 	SeriesKey      string         `gorm:"size:200;default:'';index" json:"series_key,omitempty"`
 	SeasonNumber   int            `gorm:"default:1" json:"season_number"`
 	EpisodeNumber  int            `gorm:"default:1" json:"episode_number"`
+	Quality        string         `gorm:"size:20;default:''" json:"quality,omitempty"`
+	AgeRating      string         `gorm:"size:16;default:'16+'" json:"age_rating,omitempty"`
 	Title          string         `gorm:"size:255" json:"title"`
 	Caption        string         `gorm:"type:text" json:"caption"`
 	SourceURL      string         `gorm:"size:1000" json:"source_url"`

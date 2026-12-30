@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -347,6 +348,8 @@ type createSubmissionRequest struct {
 	SeriesKey     string `json:"series_key"`
 	SeasonNumber  int    `json:"season_number"`
 	EpisodeNumber int    `json:"episode_number"`
+	Quality       string `json:"quality"`
+	AgeRating     string `json:"age_rating"`
 }
 
 func (h *Handler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
@@ -385,6 +388,15 @@ func (h *Handler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
 		epNum = 1
 	}
 
+	ageRating := strings.TrimSpace(in.AgeRating)
+	if ageRating == "" {
+		ageRating = "16+"
+	}
+	quality := normalizeQuality(in.Quality)
+	if quality == "" {
+		quality = detectQuality(title + " " + in.Caption)
+	}
+
 	// Synthetic unique negative chat/msg id for manual admin archive entries
 	manualMsgID := int(time.Now().UnixNano() % 2000000000)
 	sub := Submission{
@@ -395,6 +407,8 @@ func (h *Handler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
 		SeriesKey:      truncateRunes(in.SeriesKey, 190),
 		SeasonNumber:   seasonNum,
 		EpisodeNumber:  epNum,
+		Quality:        quality,
+		AgeRating:      truncateRunes(ageRating, 16),
 		Title:          title,
 		Caption:        strings.TrimSpace(in.Caption),
 		SourceURL:      truncateRunes(in.SourceURL, 990),
@@ -440,6 +454,8 @@ type updateSubmissionRequest struct {
 	SeriesKey     *string `json:"series_key"`
 	SeasonNumber  *int    `json:"season_number"`
 	EpisodeNumber *int    `json:"episode_number"`
+	Quality       *string `json:"quality"`
+	AgeRating     *string `json:"age_rating"`
 }
 
 func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
@@ -506,6 +522,15 @@ func (h *Handler) UpdateSubmission(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.EpisodeNumber != nil && *in.EpisodeNumber > 0 {
 		updates["episode_number"] = *in.EpisodeNumber
+	}
+	if in.Quality != nil {
+		updates["quality"] = normalizeQuality(*in.Quality)
+	}
+	if in.AgeRating != nil {
+		ar := truncateRunes(*in.AgeRating, 16)
+		if ar != "" {
+			updates["age_rating"] = ar
+		}
 	}
 
 	if len(updates) == 0 {
@@ -606,7 +631,9 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			rep := eps[0]
 			bestPoster := rep.PosterURL
 			anyFeatured := rep.IsFeatured
+			uniqueEps := make(map[string]bool)
 			for _, e := range eps {
+				uniqueEps[fmt.Sprintf("%d:%d", e.SeasonNumber, e.EpisodeNumber)] = true
 				if e.IsFeatured {
 					anyFeatured = true
 				}
@@ -623,7 +650,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			rep.IsFeatured = anyFeatured
 			rep.Title = stripForeignLinks(it.SeriesKey)
 			rep.Caption = stripForeignLinks(rep.Caption)
-			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(eps)})
+			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(uniqueEps)})
 			continue
 		}
 		normMovie := strings.ToLower(strings.TrimSpace(it.Title))
@@ -658,26 +685,109 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 	item.Title = stripForeignLinks(item.Title)
 	item.Caption = stripForeignLinks(item.Caption)
 
-	var episodes []Submission
+	type qualityOption struct {
+		ID        uint   `json:"id"`
+		Quality   string `json:"quality"`
+		SourceURL string `json:"source_url"`
+	}
+	type episodeEntry struct {
+		Submission
+		Qualities []qualityOption `json:"qualities,omitempty"`
+	}
+
+	var allQualities []qualityOption
+	var episodes []episodeEntry
 	var nextEpisodeID uint
+
 	if item.Kind == "series" && strings.TrimSpace(item.SeriesKey) != "" {
+		var rawEps []Submission
 		if err := h.db.Where("status = ? AND kind = ? AND series_key = ?", "approved", "series", item.SeriesKey).
 			Order("season_number ASC, episode_number ASC, id ASC").
-			Find(&episodes).Error; err == nil {
-			for i := range episodes {
-				episodes[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", episodes[i].ID)
-				episodes[i].PosterURL = resolvePosterFromNote(episodes[i].AdminNote)
-				if episodes[i].PosterURL == "" {
-					episodes[i].PosterURL = item.PosterURL
+			Find(&rawEps).Error; err == nil {
+			groupMap := make(map[string]*episodeEntry)
+			groupOrder := make([]string, 0)
+			for i := range rawEps {
+				rawEps[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", rawEps[i].ID)
+				rawEps[i].PosterURL = resolvePosterFromNote(rawEps[i].AdminNote)
+				if rawEps[i].PosterURL == "" {
+					rawEps[i].PosterURL = item.PosterURL
 				}
+				qLabel := normalizeQuality(rawEps[i].Quality)
+				if qLabel == "" {
+					qLabel = detectQuality(rawEps[i].Title + " " + rawEps[i].Caption)
+				}
+				if qLabel == "" {
+					qLabel = "HD"
+				}
+				rawEps[i].Quality = qLabel
+
+				epKey := fmt.Sprintf("%d:%d", rawEps[i].SeasonNumber, rawEps[i].EpisodeNumber)
+				entry, exists := groupMap[epKey]
+				if !exists {
+					entry = &episodeEntry{Submission: rawEps[i]}
+					groupMap[epKey] = entry
+					groupOrder = append(groupOrder, epKey)
+				} else if qualityRank(qLabel) > qualityRank(entry.Quality) {
+					// Prefer highest quality as default stream for this episode
+					entry.Submission = rawEps[i]
+				}
+				entry.Qualities = append(entry.Qualities, qualityOption{
+					ID:        rawEps[i].ID,
+					Quality:   qLabel,
+					SourceURL: rawEps[i].SourceURL,
+				})
 			}
-			for i := range episodes {
-				if episodes[i].ID == item.ID && i+1 < len(episodes) {
-					nextEpisodeID = episodes[i+1].ID
-					break
+
+			curKey := fmt.Sprintf("%d:%d", item.SeasonNumber, item.EpisodeNumber)
+			for idx, k := range groupOrder {
+				entry := groupMap[k]
+				sort.Slice(entry.Qualities, func(a, b int) bool {
+					return qualityRank(entry.Qualities[a].Quality) > qualityRank(entry.Qualities[b].Quality)
+				})
+				episodes = append(episodes, *entry)
+				if k == curKey {
+					allQualities = entry.Qualities
+					if idx+1 < len(groupOrder) {
+						nextEpisodeID = groupMap[groupOrder[idx+1]].ID
+					}
 				}
 			}
 		}
+	} else {
+		// Movie: also group sibling qualities with the exact same normalized title
+		var siblings []Submission
+		_ = h.db.Where("status = ? AND kind = ? AND title = ?", "approved", item.Kind, item.Title).
+			Order("id ASC").
+			Find(&siblings).Error
+		for _, s := range siblings {
+			qLabel := normalizeQuality(s.Quality)
+			if qLabel == "" {
+				qLabel = detectQuality(s.Title + " " + s.Caption)
+			}
+			if qLabel == "" {
+				qLabel = "HD"
+			}
+			allQualities = append(allQualities, qualityOption{
+				ID:        s.ID,
+				Quality:   qLabel,
+				SourceURL: fmt.Sprintf("/api/v1/telegram/stream/%d", s.ID),
+			})
+		}
+		sort.Slice(allQualities, func(a, b int) bool {
+			return qualityRank(allQualities[a].Quality) > qualityRank(allQualities[b].Quality)
+		})
+	}
+
+	curQuality := normalizeQuality(item.Quality)
+	if curQuality == "" {
+		curQuality = detectQuality(item.Title + " " + item.Caption)
+	}
+	if curQuality == "" {
+		curQuality = "HD"
+	}
+	ageRating := strings.TrimSpace(item.AgeRating)
+	if ageRating == "" {
+		ageRating = "16+"
 	}
 
 	httpx.JSON(w, 200, map[string]any{
@@ -686,6 +796,9 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 		"series_key":      item.SeriesKey,
 		"season_number":   item.SeasonNumber,
 		"episode_number":  item.EpisodeNumber,
+		"quality":         curQuality,
+		"age_rating":      ageRating,
+		"qualities":       allQualities,
 		"title":           item.Title,
 		"caption":         item.Caption,
 		"source_url":      item.SourceURL,

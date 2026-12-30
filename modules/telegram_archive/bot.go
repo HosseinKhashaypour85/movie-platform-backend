@@ -1142,21 +1142,21 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			seriesName = truncateRunes(seriesName, 180)
 			b.clearEditState(userID)
 			b.setUploadSession(userID, &uploadSession{
-				Kind:        "series",
-				SeriesKey:   seriesName,
-				Season:      1,
-				NextEpisode: 1,
+				Kind:           "series",
+				SeriesKey:      seriesName,
+				Season:         1,
+				CurrentEpisode: 0,
+				NextEpisode:    1,
+				AgeRating:      "16+",
 			})
 			_ = b.sendMessageWithMarkup(
 				ctx,
 				chatID,
 				fmt.Sprintf(
-					"📺 سریال «%s» آماده دریافت است!\n\n"+
-						"۱) اگر پوستر و توضیحات دارید، اول عکس پوستر را بفرستید تا روی همه قسمت‌ها اعمال شود.\n"+
-						"۲) سپس تمام قسمت‌های سریال را پشت سر هم فوروارد کنید تا همه به‌صورت خودکار و منظم زیر همین سریال منتشر شوند.",
+					"📺 نام سریال «%s» ثبت شد!\n\n🔞 حالا رده سنی این سریال را انتخاب کنید:",
 					seriesName,
 				),
-				activeBatchKeyboard("series"),
+				ageRatingPickerKeyboard(),
 			)
 			return
 		}
@@ -1397,7 +1397,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		kind = botCfg.DefaultKind
 	}
 
-	// Fast Batch Series Mode: automatically unify every forwarded episode under activeMode.SeriesKey!
+	// Fast Batch Series Mode: automatically unify every forwarded episode under activeMode.SeriesKey with multi-quality & age rating!
 	if activeMode != nil && activeMode.Kind == "series" && activeMode.SeriesKey != "" {
 		_, parsedSeason, parsedEp := parseSeriesMeta(fileName+" "+title, caption)
 		sNum := activeMode.Season
@@ -1405,12 +1405,16 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			sNum = parsedSeason
 		}
 		eNum := activeMode.NextEpisode
-		if parsedEp > 0 {
+		if activeMode.SameEpisode && activeMode.CurrentEpisode > 0 {
+			eNum = activeMode.CurrentEpisode
+		} else if parsedEp > 0 {
 			eNum = parsedEp
 		}
 		if eNum <= 0 {
 			eNum = 1
 		}
+		quality := detectQuality(fileName + " " + title + " " + caption)
+		ageRating := normalizeAgeRating(activeMode.AgeRating)
 		epCaption := activeMode.Caption
 		if epCaption == "" {
 			epCaption = caption
@@ -1423,6 +1427,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			SeriesKey:      truncateRunes(activeMode.SeriesKey, 190),
 			SeasonNumber:   sNum,
 			EpisodeNumber:  eNum,
+			Quality:        quality,
+			AgeRating:      ageRating,
 			Title:          truncateRunes(fmt.Sprintf("%s - فصل %d قسمت %d", activeMode.SeriesKey, sNum, eNum), 240),
 			Caption:        epCaption,
 			AdminNote:      activeMode.PosterURL,
@@ -1444,23 +1450,31 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
 		b.updateUploadSession(userID, func(s *uploadSession) {
 			s.Season = sNum
+			s.CurrentEpisode = eNum
 			s.NextEpisode = eNum + 1
+			s.SameEpisode = false
 			s.Count++
 		})
 		_ = b.sendMessageWithMarkup(
 			ctx,
 			chatID,
-			fmt.Sprintf("✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد! (شناسه #%d)\nمی‌توانید قسمت بعدی را فوروارد کنید یا پایان را بزنید.", eNum, sNum, activeMode.SeriesKey, submission.ID),
-			activeBatchKeyboard("series"),
+			fmt.Sprintf(
+				"✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d\n\nاگر کیفیت دیگری برای همین قسمت %d دارید دکمه «کیفیت دیگر» را بزنید یا فایل بعدی را بفرستید:",
+				eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID, eNum,
+			),
+			seriesBatchEpisodeKeyboard(eNum, ageRating),
 		)
 		return
 	}
 
+	detectedQ := detectQuality(fileName + " " + title + " " + caption)
 	submission := Submission{
 		TelegramChatID: chatID,
 		TelegramMsgID:  msg.MessageID,
 		TelegramUserID: userID,
 		Kind:           truncateRunes(kind, 20),
+		Quality:        detectedQ,
+		AgeRating:      "16+",
 		Title:          truncateRunes(title, 240),
 		Caption:        caption,
 		TelegramFileID: truncateRunes(fileID, 990),

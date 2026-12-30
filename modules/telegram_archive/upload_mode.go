@@ -3,18 +3,96 @@ package telegramarchive
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
+var qualityRegex = regexp.MustCompile(`(?i)\b(2160p|4k|1080p|720p|480p|360p|240p|uhd|fhd|hd)\b`)
+
+func normalizeQuality(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "2160p", "4k", "uhd":
+		return "4K"
+	case "1080p", "1080", "fhd", "fullhd":
+		return "1080p"
+	case "720p", "720":
+		return "720p"
+	case "480p", "480":
+		return "480p"
+	case "360p", "360":
+		return "360p"
+	case "240p", "240":
+		return "240p"
+	case "hd":
+		return "HD"
+	default:
+		if s == "" {
+			return "HD"
+		}
+		return strings.ToUpper(s)
+	}
+}
+
+func detectQuality(raw string) string {
+	m := qualityRegex.FindStringSubmatch(raw)
+	if len(m) >= 2 {
+		return normalizeQuality(m[1])
+	}
+	return "HD"
+}
+
+func qualityRank(q string) int {
+	switch normalizeQuality(q) {
+	case "4K":
+		return 60
+	case "1080p":
+		return 50
+	case "720p":
+		return 40
+	case "HD":
+		return 35
+	case "480p":
+		return 30
+	case "360p":
+		return 20
+	case "240p":
+		return 10
+	default:
+		return 25
+	}
+}
+
+func normalizeAgeRating(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	switch s {
+	case "G", "ALL", "همه", "کودک":
+		return "G"
+	case "7+", "7", "۷+":
+		return "7+"
+	case "12+", "12", "۱۲+", "13+":
+		return "12+"
+	case "16+", "16", "۱۶+", "15+":
+		return "16+"
+	case "18+", "18", "۱۸+":
+		return "18+"
+	default:
+		return "16+"
+	}
+}
+
 type uploadSession struct {
-	Kind        string // "movie" | "series" | "music" | "book"
-	SeriesKey   string
-	Season      int
-	NextEpisode int
-	PosterURL   string
-	Caption     string
-	Count       int
+	Kind           string // "movie" | "series" | "music" | "book"
+	SeriesKey      string
+	Season         int
+	CurrentEpisode int
+	NextEpisode    int
+	SameEpisode    bool
+	AgeRating      string
+	PosterURL      string
+	Caption        string
+	Count          int
 }
 
 func (b *Bot) getUploadSession(userID int64) *uploadSession {
@@ -78,11 +156,52 @@ func activeBatchKeyboard(kind string) map[string]any {
 	if kind == "series" {
 		label = "🏁 پایان ارسال سریال"
 	}
+	rows := [][]map[string]any{}
+	if kind == "series" {
+		rows = append(rows, []map[string]any{
+			{"text": "🔞 تغییر رده سنی", "callback_data": "mode:age_menu"},
+		})
+	}
+	rows = append(rows, []map[string]any{
+		{"text": label, "callback_data": "mode:exit"},
+		{"text": "🔄 تغییر نوع محتوا", "callback_data": "mode:menu"},
+	})
+	return map[string]any{
+		"inline_keyboard": rows,
+	}
+}
+
+func seriesBatchEpisodeKeyboard(currentEp int, ageRating string) map[string]any {
+	if currentEp <= 0 {
+		currentEp = 1
+	}
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
 			{
-				{"text": label, "callback_data": "mode:exit"},
-				{"text": "🔄 تغییر نوع محتوا", "callback_data": "mode:menu"},
+				{"text": fmt.Sprintf("➕ کیفیت دیگر برای قسمت %d", currentEp), "callback_data": "mode:same_ep"},
+				{"text": fmt.Sprintf("⏭ قسمت بعدی (%d)", currentEp+1), "callback_data": "mode:next_ep"},
+			},
+			{
+				{"text": fmt.Sprintf("🔞 رده سنی (%s)", normalizeAgeRating(ageRating)), "callback_data": "mode:age_menu"},
+				{"text": "🏁 پایان ارسال سریال", "callback_data": "mode:exit"},
+			},
+		},
+	}
+}
+
+func ageRatingPickerKeyboard() map[string]any {
+	return map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "👶 همه سنین (G)", "callback_data": "mode:age:G"},
+				{"text": "🧒 بالای ۷ سال (7+)", "callback_data": "mode:age:7+"},
+			},
+			{
+				{"text": "🧑 بالای ۱۲ سال (12+)", "callback_data": "mode:age:12+"},
+				{"text": "🎬 بالای ۱۶ سال (16+)", "callback_data": "mode:age:16+"},
+			},
+			{
+				{"text": "🔞 بالای ۱۸ سال (18+)", "callback_data": "mode:age:18+"},
 			},
 		},
 	}
@@ -210,25 +329,103 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 		if poster == "" {
 			poster = resolvePosterFromNote(latest.AdminNote)
 		}
+		age := normalizeAgeRating(sample.AgeRating)
 		b.setUploadSession(userID, &uploadSession{
-			Kind:        "series",
-			SeriesKey:   sample.SeriesKey,
-			Season:      season,
-			NextEpisode: nextEp,
-			PosterURL:   poster,
-			Caption:     sample.Caption,
+			Kind:           "series",
+			SeriesKey:      sample.SeriesKey,
+			Season:         season,
+			CurrentEpisode: latest.EpisodeNumber,
+			NextEpisode:    nextEp,
+			AgeRating:      age,
+			PosterURL:      poster,
+			Caption:        sample.Caption,
 		})
 		b.answerCallback(ctx, cq.ID, "آماده دریافت قسمت‌ها ✅")
 		txt := fmt.Sprintf(
 			"📺 حالت ارسال دسته‌ای سریال «%s» فعال شد!\n\n"+
 				"🔢 قسمت بعدی: فصل %d، قسمت %d\n"+
-				"📤 حالا تمام قسمت‌های سریال را پشت سر هم فوروارد کنید؛ همه به‌صورت خودکار و منظم زیر همین سریال ذخیره و منتشر می‌شوند.",
-			sample.SeriesKey, season, nextEp,
+				"🔞 رده سنی: %s\n"+
+				"🎞 چندکیفیتی خودکار: اگر برای یک قسمت چند کیفیت (480p / 720p / 1080p) بفرستید، همه زیر همان قسمت قرار می‌گیرند.\n\n"+
+				"📤 حالا قسمت‌ها را پشت سر هم فوروارد کنید:",
+			sample.SeriesKey, season, nextEp, age,
 		)
 		if msgID > 0 {
 			_ = b.editMessageText(ctx, chatID, msgID, txt, activeBatchKeyboard("series"))
 		} else {
 			_ = b.sendMessageWithMarkup(ctx, chatID, txt, activeBatchKeyboard("series"))
 		}
+
+	case "age_menu":
+		b.answerCallback(ctx, cq.ID, "انتخاب رده سنی")
+		txt := "🔞 رده سنی این سریال را انتخاب کنید (روی تمام قسمت‌های بعدی اعمال می‌شود):"
+		if msgID > 0 {
+			_ = b.editMessageText(ctx, chatID, msgID, txt, ageRatingPickerKeyboard())
+		} else {
+			_ = b.sendMessageWithMarkup(ctx, chatID, txt, ageRatingPickerKeyboard())
+		}
+
+	case "age":
+		if len(parts) < 3 {
+			return
+		}
+		age := normalizeAgeRating(parts[2])
+		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+			s.AgeRating = age
+		})
+		b.answerCallback(ctx, cq.ID, "رده سنی "+age+" ثبت شد ✅")
+		seriesName := ""
+		if sess != nil {
+			seriesName = sess.SeriesKey
+		}
+		txt := fmt.Sprintf(
+			"✅ سریال «%s» با رده سنی «%s» آماده دریافت است!\n\n"+
+				"۱) اگر پوستر و توضیحات دارید، اول عکس پوستر را بفرستید تا روی همه قسمت‌ها اعمال شود.\n"+
+				"۲) تمام قسمت‌ها و کیفیت‌های مختلف (480p / 720p / 1080p) را پشت سر هم فوروارد کنید.\n"+
+				"🎞 اگر چند فایل مربوط به یک قسمت باشند، خودکار زیر همان قسمت به عنوان کیفیت‌های مختلف ثبت می‌شوند!",
+			seriesName, age,
+		)
+		if msgID > 0 {
+			_ = b.editMessageText(ctx, chatID, msgID, txt, activeBatchKeyboard("series"))
+		} else {
+			_ = b.sendMessageWithMarkup(ctx, chatID, txt, activeBatchKeyboard("series"))
+		}
+
+	case "same_ep":
+		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+			if s.CurrentEpisode <= 0 {
+				s.CurrentEpisode = 1
+			}
+			s.SameEpisode = true
+		})
+		if sess == nil {
+			b.answerCallback(ctx, cq.ID, "جلسه ارسال فعال نیست")
+			return
+		}
+		b.answerCallback(ctx, cq.ID, fmt.Sprintf("فایل بعدی به قسمت %d اضافه می‌شود ✅", sess.CurrentEpisode))
+		_ = b.sendMessageWithMarkup(
+			ctx,
+			chatID,
+			fmt.Sprintf("🎞 فایل بعدی که بفرستید به عنوان کیفیت جدید برای «فصل %d، قسمت %d» سریال «%s» ثبت می‌شود.", sess.Season, sess.CurrentEpisode, sess.SeriesKey),
+			activeBatchKeyboard("series"),
+		)
+
+	case "next_ep":
+		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+			s.SameEpisode = false
+			if s.NextEpisode <= s.CurrentEpisode {
+				s.NextEpisode = s.CurrentEpisode + 1
+			}
+		})
+		if sess == nil {
+			b.answerCallback(ctx, cq.ID, "جلسه ارسال فعال نیست")
+			return
+		}
+		b.answerCallback(ctx, cq.ID, fmt.Sprintf("آماده دریافت قسمت %d ✅", sess.NextEpisode))
+		_ = b.sendMessageWithMarkup(
+			ctx,
+			chatID,
+			fmt.Sprintf("⏭ آماده دریافت «فصل %d، قسمت %d» سریال «%s» (رده سنی %s).", sess.Season, sess.NextEpisode, sess.SeriesKey, normalizeAgeRating(sess.AgeRating)),
+			activeBatchKeyboard("series"),
+		)
 	}
 }
