@@ -106,10 +106,16 @@ func groupCategoryLabelFa(cat string) string {
 	}
 }
 
-// resolveGroupCategory returns the explicit /bind category for chatID, or auto-detects from the group's Telegram title.
-func (b *Bot) resolveGroupCategory(chatID int64, chatTitle string) string {
+// resolveGroupCategory returns the explicit /bind category for the specific Forum Topic (or group),
+// or auto-detects from the group's Telegram title.
+func (b *Bot) resolveGroupCategory(chatID int64, threadID int, chatTitle string) string {
 	s := b.getSettings()
 	if s.GroupBindings != nil {
+		if threadID > 0 {
+			if bound, ok := s.GroupBindings[topicKey(chatID, threadID)]; ok && bound != "" {
+				return bound
+			}
+		}
 		if bound, ok := s.GroupBindings[strconv.FormatInt(chatID, 10)]; ok && bound != "" {
 			return bound
 		}
@@ -164,16 +170,17 @@ func (b *Bot) handleGroupBindCallback(ctx context.Context, cq *CallbackQuery, ca
 		b.answerCallback(ctx, cq.ID, "نوع نامعتبر")
 		return
 	}
+	bindKey := topicKey(chatID, threadIDFromCtx(ctx))
 	b.updateSettings(func(s *BotSettings) {
 		if s.GroupBindings == nil {
 			s.GroupBindings = make(map[string]string)
 		}
-		s.GroupBindings[strconv.FormatInt(chatID, 10)] = cat
+		s.GroupBindings[bindKey] = cat
 	})
-	b.answerCallback(ctx, cq.ID, "نوع گروه ثبت شد ✅")
+	b.answerCallback(ctx, cq.ID, "نوع تاپیک/گروه ثبت شد ✅")
 	txt := fmt.Sprintf(
-		"✅ این گروه با موفقیت روی حالت «%s» قفل شد!\n\n"+
-			"از این پس هر فایلی که ادمین‌های این گروه بفرستند، به‌صورت خودکار با همین دسته‌بندی ثبت شده و برای تایید نهایی به پی‌وی مدیر اصلی ارسال می‌شود.",
+		"✅ این بخش با موفقیت روی حالت «%s» قفل شد!\n\n"+
+			"از این پس هر فایلی که ادمین‌ها در همین تاپیک/گروه بفرستند، به‌صورت خودکار با همین دسته‌بندی ثبت شده و برای تایید نهایی به پی‌وی مدیر اصلی ارسال می‌شود.",
 		groupCategoryLabelFa(cat),
 	)
 	if msgID > 0 {

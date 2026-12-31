@@ -154,6 +154,29 @@ type groupAdminEntry struct {
 	expiresAt time.Time
 }
 
+type threadCtxKey struct{}
+
+func withThreadID(ctx context.Context, msg *Message) context.Context {
+	if msg != nil && msg.IsTopicMessage && msg.MessageThreadID > 0 {
+		return context.WithValue(ctx, threadCtxKey{}, msg.MessageThreadID)
+	}
+	return ctx
+}
+
+func threadIDFromCtx(ctx context.Context) int {
+	if v, ok := ctx.Value(threadCtxKey{}).(int); ok && v > 0 {
+		return v
+	}
+	return 0
+}
+
+func topicKey(chatID int64, threadID int) string {
+	if threadID > 0 {
+		return fmt.Sprintf("%d:%d", chatID, threadID)
+	}
+	return strconv.FormatInt(chatID, 10)
+}
+
 type Bot struct {
 	db     *gorm.DB
 	cfg    Config
@@ -163,7 +186,7 @@ type Bot struct {
 	editState map[string]editState
 
 	draftMu sync.Mutex
-	drafts  map[int64]*pendingPosterDraft
+	drafts  map[string]*pendingPosterDraft
 
 	settingsMu sync.RWMutex
 	settings   BotSettings
@@ -209,7 +232,7 @@ func NewBot(db *gorm.DB, cfg Config) *Bot {
 		cfg:             cfg,
 		client:          newTelegramHTTPClient(40 * time.Second),
 		editState:       make(map[string]editState),
-		drafts:          make(map[int64]*pendingPosterDraft),
+		drafts:          make(map[string]*pendingPosterDraft),
 		settings:        loadBotSettings(),
 		uploadModes:     make(map[string]*uploadSession),
 		groupAdminCache: make(map[string]groupAdminEntry),
@@ -281,27 +304,28 @@ func (b *Bot) isAuthorizedInChat(ctx context.Context, chatID int64, chatType str
 	return isAdm
 }
 
-func (b *Bot) setPosterDraft(chatID int64, d *pendingPosterDraft) {
+func (b *Bot) setPosterDraft(ctx context.Context, chatID int64, d *pendingPosterDraft) {
 	b.draftMu.Lock()
 	defer b.draftMu.Unlock()
 	if b.drafts == nil {
-		b.drafts = make(map[int64]*pendingPosterDraft)
+		b.drafts = make(map[string]*pendingPosterDraft)
 	}
-	b.drafts[chatID] = d
+	b.drafts[topicKey(chatID, threadIDFromCtx(ctx))] = d
 }
 
-// getActivePosterDraft returns the recent poster draft for chatID without deleting it immediately,
+// consumePosterDraft returns the recent poster draft for chatID/topic without deleting it immediately,
 // so forwarding [Poster -> 1080p -> 720p -> 480p] back-to-back attaches the exact same poster & clean title
 // to ALL qualities of the movie (expires after 2 minutes or when a new poster arrives).
-func (b *Bot) consumePosterDraft(chatID int64) *pendingPosterDraft {
+func (b *Bot) consumePosterDraft(ctx context.Context, chatID int64) *pendingPosterDraft {
 	b.draftMu.Lock()
 	defer b.draftMu.Unlock()
-	d, ok := b.drafts[chatID]
+	key := topicKey(chatID, threadIDFromCtx(ctx))
+	d, ok := b.drafts[key]
 	if !ok || d == nil {
 		return nil
 	}
 	if time.Since(d.CreatedAt) > 2*time.Minute {
-		delete(b.drafts, chatID)
+		delete(b.drafts, key)
 		return nil
 	}
 	cp := *d
@@ -371,7 +395,9 @@ type CallbackQuery struct {
 }
 
 type Message struct {
-	MessageID int `json:"message_id"`
+	MessageID       int  `json:"message_id"`
+	MessageThreadID int  `json:"message_thread_id"`
+	IsTopicMessage  bool `json:"is_topic_message"`
 
 	Chat struct {
 		ID       int64  `json:"id"`
@@ -476,18 +502,30 @@ func (b *Bot) callAPI(ctx context.Context, method string, payload any, result an
 }
 
 func (b *Bot) sendMessage(ctx context.Context, chatID int64, text string) error {
-	return b.callAPI(ctx, "sendMessage", map[string]any{
+	payload := map[string]any{
 		"chat_id": chatID,
 		"text":    text,
-	}, nil)
+	}
+	if chatID < 0 {
+		if tid := threadIDFromCtx(ctx); tid > 0 {
+			payload["message_thread_id"] = tid
+		}
+	}
+	return b.callAPI(ctx, "sendMessage", payload, nil)
 }
 
 func (b *Bot) sendMessageWithMarkup(ctx context.Context, chatID int64, text string, markup any) error {
-	return b.callAPI(ctx, "sendMessage", map[string]any{
+	payload := map[string]any{
 		"chat_id":      chatID,
 		"text":         text,
 		"reply_markup": markup,
-	}, nil)
+	}
+	if chatID < 0 {
+		if tid := threadIDFromCtx(ctx); tid > 0 {
+			payload["message_thread_id"] = tid
+		}
+	}
+	return b.callAPI(ctx, "sendMessage", payload, nil)
 }
 
 func (b *Bot) editMessageText(ctx context.Context, chatID int64, msgID int, text string, markup any) error {
@@ -863,7 +901,7 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 			return
 		}
 		t, k := detectKindAndTitle(msg, "", "", caption)
-		b.setPosterDraft(msg.Chat.ID, &pendingPosterDraft{
+		b.setPosterDraft(ctx, msg.Chat.ID, &pendingPosterDraft{
 			PosterURL: posterURL,
 			Title:     t,
 			Caption:   caption,
@@ -888,7 +926,7 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 		Status:         "pending",
 	}
 	// Step 2: Auto-pair with buffered poster & description from Message 1
-	applyPosterDraft(&submission, b.consumePosterDraft(msg.Chat.ID))
+	applyPosterDraft(&submission, b.consumePosterDraft(ctx, msg.Chat.ID))
 	b.autoFillSeriesInfo(&submission)
 
 	if err := b.db.Create(&submission).Error; err != nil {
@@ -910,6 +948,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 	chatID := userID
 	chatType := "private"
 	if cq.Message != nil {
+		ctx = withThreadID(ctx, cq.Message)
 		chatID = cq.Message.Chat.ID
 		chatType = cq.Message.Chat.Type
 	}
@@ -1271,6 +1310,7 @@ func (b *Bot) downloadTelegramPhotoToUploads(ctx context.Context, fileID string)
 }
 
 func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
+	ctx = withThreadID(ctx, msg)
 	userID := msg.From.ID
 	chatID := msg.Chat.ID
 	isGroup := isGroupChat(msg.Chat.Type)
@@ -1286,7 +1326,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	cmd := normalizeBotCommand(text)
 	groupCat := ""
 	if isGroup {
-		groupCat = b.resolveGroupCategory(chatID, msg.Chat.Title)
+		groupCat = b.resolveGroupCategory(chatID, threadIDFromCtx(ctx), msg.Chat.Title)
 	}
 
 	if cmd == "/start" || cmd == "/help" {
@@ -1609,7 +1649,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				k = groupCat
 			}
 		}
-		b.setPosterDraft(chatID, &pendingPosterDraft{
+		b.setPosterDraft(ctx, chatID, &pendingPosterDraft{
 			PosterURL: posterURL,
 			Title:     t,
 			Caption:   caption,
@@ -1772,7 +1812,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		Status:         "pending",
 	}
 	// Step 2: Automatically attach buffered Poster & Description from Message 1
-	paired := applyPosterDraft(&submission, b.consumePosterDraft(chatID))
+	paired := applyPosterDraft(&submission, b.consumePosterDraft(ctx, chatID))
 	submission.Caption = ensureAnimeTag(submission.Caption)
 	if botCfg.AutoCleanTitle {
 		submission.Title = cleanMovieTitle(submission.Title)
