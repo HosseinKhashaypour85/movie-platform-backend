@@ -897,6 +897,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 	}
 	action := parts[0]
 	if action == "cfg" {
+		if !b.isAdmin(userID) {
+			b.answerCallback(ctx, cq.ID, "⛔ تنظیمات ربات فقط در اختیار مدیر اصلی است")
+			return
+		}
 		b.handleSettingsCallback(ctx, cq, parts[1])
 		return
 	}
@@ -924,6 +928,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 
 	switch action {
 	case "pub":
+		if !b.isAdmin(userID) {
+			b.answerCallback(ctx, cq.ID, "⛔ تایید نهایی و انتشار فقط توسط مدیر اصلی انجام می‌شود")
+			return
+		}
 		b.clearEditState(userID)
 		if err := b.publishSubmission(ctx, &sub); err != nil {
 			b.answerCallback(ctx, cq.ID, "خطا در انتشار")
@@ -939,6 +947,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		}
 
 	case "del":
+		if !b.isAdmin(userID) {
+			b.answerCallback(ctx, cq.ID, "⛔ حذف محتوا فقط توسط مدیر اصلی انجام می‌شود")
+			return
+		}
 		b.clearEditState(userID)
 		_ = b.db.Delete(&Submission{}, subID).Error
 		b.answerCallback(ctx, cq.ID, "🗑 حذف شد")
@@ -1259,6 +1271,12 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	}
 
 	if cmd == "/settings" || cmd == "/customize" || cmd == "/config" {
+		if !b.isAdmin(userID) {
+			if !isGroup {
+				_ = b.sendMessage(ctx, chatID, "⛔ تنظیمات ربات فقط در اختیار مدیر اصلی است.")
+			}
+			return
+		}
 		b.clearEditState(userID)
 		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
 		return
@@ -1560,6 +1578,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		if epCaption == "" {
 			epCaption = caption
 		}
+		isOwner := b.isAdmin(userID)
+		batchStatus := "pending"
+		if isOwner {
+			batchStatus = "approved"
+		}
 		submission := Submission{
 			TelegramChatID: chatID,
 			TelegramMsgID:  msg.MessageID,
@@ -1575,8 +1598,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			AdminNote:      activeMode.PosterURL,
 			TelegramFileID: truncateRunes(fileID, 990),
 			FileType:       truncateRunes(fileType, 48),
-			IsFeatured:     botCfg.AutoFeatured,
-			Status:         "approved",
+			IsFeatured:     isOwner && botCfg.AutoFeatured,
+			Status:         batchStatus,
 		}
 		if err := b.db.Create(&submission).Error; err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
@@ -1589,6 +1612,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		}
 		streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
 		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
+		submission.SourceURL = streamPath
 		b.updateUploadSession(userID, func(s *uploadSession) {
 			s.Season = sNum
 			s.CurrentEpisode = eNum
@@ -1596,15 +1620,28 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			s.SameEpisode = false
 			s.Count++
 		})
-		_ = b.sendMessageWithMarkup(
-			ctx,
-			chatID,
-			fmt.Sprintf(
-				"✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d\n\nاگر کیفیت دیگری برای همین قسمت %d دارید دکمه «کیفیت دیگر» را بزنید یا فایل بعدی را بفرستید:",
-				eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID, eNum,
-			),
-			seriesBatchEpisodeKeyboard(eNum, ageRating),
-		)
+		if isOwner {
+			_ = b.sendMessageWithMarkup(
+				ctx,
+				chatID,
+				fmt.Sprintf(
+					"✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d\n\nاگر کیفیت دیگری برای همین قسمت %d دارید دکمه «کیفیت دیگر» را بزنید یا فایل بعدی را بفرستید:",
+					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID, eNum,
+				),
+				seriesBatchEpisodeKeyboard(eNum, ageRating),
+			)
+		} else {
+			b.notifyAdminsForConfirm(ctx, submission)
+			_ = b.sendMessageWithMarkup(
+				ctx,
+				chatID,
+				fmt.Sprintf(
+					"📥 قسمت %d از فصل %d سریال «%s» ثبت شد و در انتظار تایید نهایی مدیر اصلی است!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d",
+					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID,
+				),
+				seriesBatchEpisodeKeyboard(eNum, ageRating),
+			)
+		}
 		return
 	}
 
@@ -1654,7 +1691,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		submission.SourceURL = streamPath
 	}
 
-	if botCfg.AutoPublish {
+	isOwner := b.isAdmin(userID)
+	if isOwner && botCfg.AutoPublish {
 		if err := b.publishSubmission(ctx, &submission); err == nil {
 			_ = b.sendMessage(
 				ctx,
@@ -1668,6 +1706,19 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	prefix := ""
 	if paired {
 		prefix = "🔗 پوستر و توضیحات پیام اول به‌صورت خودکار به این فایل متصل شد!\n\n"
+	}
+	if !isOwner {
+		// Group admin uploaded content: notify platform owners in DM for final approval!
+		b.notifyAdminsForConfirm(ctx, submission)
+		_ = b.sendMessage(
+			ctx,
+			chatID,
+			fmt.Sprintf(
+				"%s📥 محتوای #%d («%s») دریافت شد و در صف تایید نهایی مدیر اصلی قرار گرفت.\nپس از تایید مدیر اصلی روی سایت و اپلیکیشن منتشر خواهد شد.",
+				prefix, submission.ID, submission.Title,
+			),
+		)
+		return
 	}
 	_ = b.sendMessageWithMarkup(ctx, chatID, prefix+confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))
 }
