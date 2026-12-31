@@ -85,9 +85,10 @@ func NewHandlerFromEnv() *Handler {
 	rawProxy := strings.TrimSpace(os.Getenv("LIVETV_PROXY_URL"))
 	mkClient := func(timeout time.Duration) *http.Client {
 		tr := &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
+			DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   25 * time.Second,
+			ResponseHeaderTimeout: 35 * time.Second,
+			ForceAttemptHTTP2:     false,
 		}
 		if timeout == 0 {
 			tr.ResponseHeaderTimeout = 0
@@ -102,11 +103,37 @@ func NewHandlerFromEnv() *Handler {
 
 	return &Handler{
 		proxyURL:     rawProxy,
-		apiClient:    mkClient(25 * time.Second),
+		apiClient:    mkClient(45 * time.Second),
 		streamClient: mkClient(0),
 		searchCache:  make(map[string]searchCacheEntry),
 		resolveCache: make(map[string]resolveCacheEntry),
 	}
+}
+
+func (h *Handler) doGetWithRetry(ctx context.Context, targetURL string, attempts int) (*http.Response, error) {
+	if attempts <= 0 {
+		attempts = 3
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+		req.Header.Set("Accept-Language", "fa,en;q=0.9")
+		resp, err := h.apiClient.Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return nil, lastErr
 }
 
 func validateExternalURL(raw string) (*url.URL, error) {
@@ -164,42 +191,91 @@ func (h *Handler) YouTubeSearch(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 
 	searchURL := "https://www.youtube.com/results?search_query=" + url.QueryEscape(q) + "&hl=fa&gl=US"
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, searchURL, nil)
-	if err != nil {
-		httpx.Error(w, 500, "request_error", "خطا در ساخت درخواست یوتیوب")
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-	req.Header.Set("Accept-Language", "fa,en;q=0.9")
-
-	resp, err := h.apiClient.Do(req)
-	if err != nil {
-		httpx.Error(w, 502, "youtube_unreachable", "خطا در اتصال به یوتیوب از طریق هسته Xray")
-		return
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		httpx.Error(w, 502, "read_error", "خطا در خواندن پاسخ یوتیوب")
-		return
-	}
-
-	items := parseYTInitialDataSearch(string(body))
-	if len(items) > 0 {
-		h.mu.Lock()
-		h.searchCache[cacheKey] = searchCacheEntry{
-			items:     items,
-			expiresAt: time.Now().Add(5 * time.Minute),
+	var items []YouTubeSearchItem
+	if resp, err := h.doGetWithRetry(r.Context(), searchURL, 3); err == nil {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if readErr == nil {
+			items = parseYTInitialDataSearch(string(body))
 		}
-		h.mu.Unlock()
 	}
+	if len(items) == 0 {
+		// Fallback to yt-dlp flat-playlist search over Xray
+		items = h.ytdlpFlatSearch(r.Context(), q)
+	}
+	if len(items) == 0 {
+		httpx.Error(w, 502, "youtube_unreachable", "خطا در اتصال به یوتیوب از طریق هسته Xray؛ لطفاً چند لحظه بعد دوباره تلاش کنید")
+		return
+	}
+
+	h.mu.Lock()
+	h.searchCache[cacheKey] = searchCacheEntry{
+		items:     items,
+		expiresAt: time.Now().Add(5 * time.Minute),
+	}
+	h.mu.Unlock()
 
 	httpx.JSON(w, 200, map[string]any{
 		"query": q,
 		"items": items,
 		"total": len(items),
 	})
+}
+
+func (h *Handler) ytdlpFlatSearch(ctx context.Context, q string) []YouTubeSearchItem {
+	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	args := []string{
+		"--flat-playlist",
+		"--dump-single-json",
+		"--no-warnings",
+		"--socket-timeout", "12",
+		"--retries", "3",
+	}
+	if h.proxyURL != "" {
+		args = append(args, "--proxy", h.proxyURL)
+	}
+	args = append(args, "ytsearch18:"+q)
+	outBytes, err := exec.CommandContext(runCtx, "yt-dlp", args...).Output()
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		Entries []struct {
+			ID             string  `json:"id"`
+			Title          string  `json:"title"`
+			Channel        string  `json:"channel"`
+			Uploader       string  `json:"uploader"`
+			DurationString string  `json:"duration_string"`
+			ViewCount      int64   `json:"view_count"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(outBytes, &parsed); err != nil {
+		return nil
+	}
+	out := make([]YouTubeSearchItem, 0, len(parsed.Entries))
+	for _, e := range parsed.Entries {
+		if !reYTID.MatchString(e.ID) || strings.TrimSpace(e.Title) == "" {
+			continue
+		}
+		ch := strings.TrimSpace(e.Channel)
+		if ch == "" {
+			ch = strings.TrimSpace(e.Uploader)
+		}
+		views := ""
+		if e.ViewCount > 0 {
+			views = fmt.Sprintf("%d بازدید", e.ViewCount)
+		}
+		out = append(out, YouTubeSearchItem{
+			ID:        e.ID,
+			Title:     strings.TrimSpace(e.Title),
+			Channel:   ch,
+			Duration:  e.DurationString,
+			Views:     views,
+			Thumbnail: "/api/v1/youtube/thumb?id=" + e.ID,
+		})
+	}
+	return out
 }
 
 func extractJSONObjectAfter(html, marker string) string {
@@ -342,13 +418,7 @@ func (h *Handler) DownloaderThumb(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) proxyImageURL(w http.ResponseWriter, r *http.Request, targetURL string) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
-	if err != nil {
-		httpx.Error(w, 400, "bad_request", "invalid url")
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
-	resp, err := h.apiClient.Do(req)
+	resp, err := h.doGetWithRetry(r.Context(), targetURL, 2)
 	if err != nil {
 		httpx.Error(w, 502, "thumb_error", "failed to fetch thumbnail")
 		return
@@ -403,7 +473,7 @@ func (h *Handler) resolveWithYTDLP(ctx context.Context, targetURL string, isYouT
 	}
 	h.mu.RUnlock()
 
-	runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 
 	args := []string{
@@ -412,6 +482,8 @@ func (h *Handler) resolveWithYTDLP(ctx context.Context, targetURL string, isYouT
 		"--skip-download",
 		"--dump-single-json",
 		"--no-check-certificates",
+		"--socket-timeout", "15",
+		"--retries", "3",
 	}
 	if h.proxyURL != "" {
 		args = append(args, "--proxy", h.proxyURL)
