@@ -88,9 +88,13 @@ func (b *Bot) getSettings() BotSettings {
 }
 
 func groupCategoryLabelFa(cat string) string {
+	if strings.HasPrefix(cat, "custom:") {
+		name := strings.TrimSpace(strings.TrimPrefix(cat, "custom:"))
+		if name != "" {
+			return "🏷 " + name
+		}
+	}
 	switch cat {
-	case "multi":
-		return "🌐 چندمنظوره (مولتی)"
 	case "anime":
 		return "🎌 انیمه"
 	case "series":
@@ -146,7 +150,7 @@ func groupBindKeyboard() map[string]any {
 			},
 			{
 				{"text": "🎌 گروه انیمه", "callback_data": "grp:anime"},
-				{"text": "🌐 چندمنظوره (مولتی)", "callback_data": "grp:multi"},
+				{"text": "✏️ کاستوم (دلخواه)", "callback_data": "grp:custom"},
 			},
 			{
 				{"text": "🎵 گروه موزیک", "callback_data": "grp:music"},
@@ -166,7 +170,13 @@ func (b *Bot) handleGroupBindCallback(ctx context.Context, cq *CallbackQuery, ca
 	}
 	chatID := cq.Message.Chat.ID
 	msgID := cq.Message.MessageID
-	if cat != "movie" && cat != "series" && cat != "anime" && cat != "music" && cat != "book" && cat != "multi" {
+	if cat == "custom" {
+		b.setEditState(chatID, cq.From.ID, editState{SubID: 0, Field: "grp_custom_bind"})
+		b.answerCallback(ctx, cq.ID, "نام دسته‌بندی را بنویسید")
+		_ = b.sendMessage(ctx, chatID, "✏️ نام دسته‌بندی دلخواه برای این تاپیک/گروه را بنویسید و بفرستید (مثلاً: مستند، انیمیشن، فیلم کره‌ای، استندآپ و...):")
+		return
+	}
+	if cat != "movie" && cat != "series" && cat != "anime" && cat != "music" && cat != "book" {
 		b.answerCallback(ctx, cq.ID, "نوع نامعتبر")
 		return
 	}

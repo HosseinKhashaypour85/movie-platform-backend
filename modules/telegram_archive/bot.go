@@ -1384,8 +1384,34 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	// Handle active edit state (bot settings, batch series/anime name, or submission title / desc / poster / episode)
+	// Handle active edit state (bot settings, custom group bind, batch series/anime name, or submission title / desc / poster / episode)
 	if st, editing := b.getEditState(chatID, userID); editing {
+		if st.Field == "grp_custom_bind" {
+			customName := strings.TrimSpace(stripForeignLinks(text))
+			if customName == "" {
+				_ = b.sendMessage(ctx, chatID, "لطفاً نام معتبر برای دسته‌بندی این تاپیک/گروه ارسال کنید.")
+				return
+			}
+			customName = truncateRunes(customName, 60)
+			bindKey := topicKey(chatID, threadIDFromCtx(ctx))
+			b.updateSettings(func(s *BotSettings) {
+				if s.GroupBindings == nil {
+					s.GroupBindings = make(map[string]string)
+				}
+				s.GroupBindings[bindKey] = "custom:" + customName
+			})
+			b.clearEditState(chatID, userID)
+			_ = b.sendMessage(
+				ctx,
+				chatID,
+				fmt.Sprintf(
+					"✅ این تاپیک/گروه با موفقیت روی دسته‌بندی دلخواه «%s» تنظیم شد!\n\n"+
+						"از این پس هر محتوایی که در این بخش ارسال شود با تگ «%s» ثبت شده و برای تایید نهایی به پی‌وی مدیر اصلی ارسال می‌شود.",
+					customName, customName,
+				),
+			)
+			return
+		}
 		if st.Field == "mode_series_name" || st.Field == "mode_anime_name" {
 			seriesName := cleanMovieTitle(text)
 			if seriesName == "" || seriesName == "بدون عنوان" {
@@ -1693,17 +1719,28 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		kind = botCfg.DefaultKind
 	}
 
+	customTag := ""
+	if strings.HasPrefix(groupCat, "custom:") {
+		customTag = strings.TrimSpace(strings.TrimPrefix(groupCat, "custom:"))
+	}
+
 	ensureAnimeTag := func(c string) string {
-		if !isAnimeUpload {
+		tag := ""
+		if isAnimeUpload {
+			tag = "انیمه"
+		} else if customTag != "" {
+			tag = customTag
+		}
+		if tag == "" {
 			return c
 		}
-		if strings.Contains(c, "انیمه") || strings.Contains(strings.ToLower(c), "anime") {
+		if strings.Contains(c, tag) {
 			return c
 		}
 		if strings.TrimSpace(c) == "" {
-			return "ژانر: انیمه"
+			return "ژانر: " + tag
 		}
-		return "ژانر: انیمه\n" + c
+		return "ژانر: " + tag + "\n" + c
 	}
 
 	// Fast Batch Series/Anime Mode: automatically unify every forwarded episode under activeMode.SeriesKey with multi-quality & age rating!
