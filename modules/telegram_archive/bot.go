@@ -149,6 +149,11 @@ type pendingPosterDraft struct {
 	CreatedAt time.Time
 }
 
+type groupAdminEntry struct {
+	ok        bool
+	expiresAt time.Time
+}
+
 type Bot struct {
 	db     *gorm.DB
 	cfg    Config
@@ -165,6 +170,9 @@ type Bot struct {
 
 	modeMu      sync.Mutex
 	uploadModes map[int64]*uploadSession
+
+	groupAdminMu    sync.Mutex
+	groupAdminCache map[string]groupAdminEntry
 }
 
 func newTelegramHTTPClient(timeout time.Duration) *http.Client {
@@ -197,14 +205,80 @@ func newTelegramHTTPClient(timeout time.Duration) *http.Client {
 
 func NewBot(db *gorm.DB, cfg Config) *Bot {
 	return &Bot{
-		db:          db,
-		cfg:         cfg,
-		client:      newTelegramHTTPClient(40 * time.Second),
-		editState:   make(map[int64]editState),
-		drafts:      make(map[int64]*pendingPosterDraft),
-		settings:    loadBotSettings(),
-		uploadModes: make(map[int64]*uploadSession),
+		db:              db,
+		cfg:             cfg,
+		client:          newTelegramHTTPClient(40 * time.Second),
+		editState:       make(map[int64]editState),
+		drafts:          make(map[int64]*pendingPosterDraft),
+		settings:        loadBotSettings(),
+		uploadModes:     make(map[int64]*uploadSession),
+		groupAdminCache: make(map[string]groupAdminEntry),
 	}
+}
+
+func isGroupChat(chatType string) bool {
+	return chatType == "group" || chatType == "supergroup"
+}
+
+// normalizeBotCommand strips "@BotUsername" suffix used in Telegram groups (e.g. "/upload@mybot" -> "/upload").
+func normalizeBotCommand(text string) string {
+	t := strings.TrimSpace(text)
+	if !strings.HasPrefix(t, "/") {
+		return ""
+	}
+	first := strings.Fields(t)[0]
+	if idx := strings.Index(first, "@"); idx > 0 {
+		first = first[:idx]
+	}
+	return strings.ToLower(first)
+}
+
+// isAuthorizedInChat returns true if userID is a global bot admin OR an administrator/creator of the Telegram group.
+func (b *Bot) isAuthorizedInChat(ctx context.Context, chatID int64, chatType string, userID int64) bool {
+	if b.isAdmin(userID) {
+		return true
+	}
+	if !isGroupChat(chatType) {
+		return false
+	}
+	// Official Telegram Anonymous Group Admin bot ID
+	if userID == 1087968824 {
+		return true
+	}
+	if userID <= 0 || chatID == 0 {
+		return false
+	}
+
+	key := fmt.Sprintf("%d:%d", chatID, userID)
+	now := time.Now()
+	b.groupAdminMu.Lock()
+	if entry, ok := b.groupAdminCache[key]; ok && now.Before(entry.expiresAt) {
+		b.groupAdminMu.Unlock()
+		return entry.ok
+	}
+	b.groupAdminMu.Unlock()
+
+	var member struct {
+		Status string `json:"status"`
+	}
+	isAdm := false
+	if err := b.callAPI(ctx, "getChatMember", map[string]any{
+		"chat_id": chatID,
+		"user_id": userID,
+	}, &member); err == nil {
+		isAdm = member.Status == "creator" || member.Status == "administrator"
+	}
+
+	b.groupAdminMu.Lock()
+	if b.groupAdminCache == nil {
+		b.groupAdminCache = make(map[string]groupAdminEntry)
+	}
+	b.groupAdminCache[key] = groupAdminEntry{
+		ok:        isAdm,
+		expiresAt: now.Add(5 * time.Minute),
+	}
+	b.groupAdminMu.Unlock()
+	return isAdm
 }
 
 func (b *Bot) setPosterDraft(chatID int64, d *pendingPosterDraft) {
@@ -805,8 +879,14 @@ func (b *Bot) handleChannelPost(ctx context.Context, msg *Message) {
 
 func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 	userID := cq.From.ID
-	if !b.isAdmin(userID) {
-		b.answerCallback(ctx, cq.ID, "⛔ دسترسی ندارید")
+	chatID := userID
+	chatType := "private"
+	if cq.Message != nil {
+		chatID = cq.Message.Chat.ID
+		chatType = cq.Message.Chat.Type
+	}
+	if !b.isAuthorizedInChat(ctx, chatID, chatType, userID) {
+		b.answerCallback(ctx, cq.ID, "⛔ فقط ادمین‌ها دسترسی دارند")
 		return
 	}
 
@@ -837,10 +917,8 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		return
 	}
 
-	chatID := userID
 	msgID := 0
 	if cq.Message != nil {
-		chatID = cq.Message.Chat.ID
 		msgID = cq.Message.MessageID
 	}
 
@@ -1148,35 +1226,39 @@ func (b *Bot) downloadTelegramPhotoToUploads(ctx context.Context, fileID string)
 func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	userID := msg.From.ID
 	chatID := msg.Chat.ID
+	isGroup := isGroupChat(msg.Chat.Type)
 
-	if !b.isAdmin(userID) {
-		_ = b.sendMessage(ctx, chatID, "⛔ دسترسی ندارید.")
+	if !b.isAuthorizedInChat(ctx, chatID, msg.Chat.Type, userID) {
+		if !isGroup {
+			_ = b.sendMessage(ctx, chatID, "⛔ دسترسی ندارید.")
+		}
 		return
 	}
 
 	text := strings.TrimSpace(msg.Text)
+	cmd := normalizeBotCommand(text)
 
-	if text == "/start" || text == "/help" {
+	if cmd == "/start" || cmd == "/help" {
 		b.clearEditState(userID)
 		s := b.getSettings()
 		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText, uploadModePickerKeyboard())
 		return
 	}
 
-	if text == "/upload" || text == "/mode" || text == "/new" {
+	if cmd == "/upload" || cmd == "/mode" || cmd == "/new" {
 		b.clearEditState(userID)
 		_ = b.sendMessageWithMarkup(ctx, chatID, "📤 ابتدا نوع محتوایی که می‌خواهید ارسال کنید را انتخاب کنید:", uploadModePickerKeyboard())
 		return
 	}
 
-	if text == "/done" || text == "/cancel" {
+	if cmd == "/done" || cmd == "/cancel" {
 		b.clearEditState(userID)
 		b.setUploadSession(userID, nil)
 		_ = b.sendMessageWithMarkup(ctx, chatID, "✅ حالت ارسال دسته‌ای بسته شد.", uploadModePickerKeyboard())
 		return
 	}
 
-	if text == "/settings" || text == "/customize" || text == "/config" {
+	if cmd == "/settings" || cmd == "/customize" || cmd == "/config" {
 		b.clearEditState(userID)
 		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
 		return
@@ -1380,7 +1462,15 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	fileID, fileType, fileName := extractFile(msg)
 
 	if fileID == "" && text == "" && msg.Caption == "" {
-		_ = b.sendMessage(ctx, chatID, "پیام قابل ثبت نیست.")
+		if !isGroup {
+			_ = b.sendMessage(ctx, chatID, "پیام قابل ثبت نیست.")
+		}
+		return
+	}
+
+	// In groups, ignore normal text chatter from admins so everyday conversation never triggers poster buffering.
+	// Admins can send/forward a Photo (poster+caption), Video, Audio, Document, or use /upload commands.
+	if isGroup && fileID == "" {
 		return
 	}
 
