@@ -116,7 +116,7 @@ func matchReadRule(path string) (cacheRule, bool) {
 		return cacheRule{namespace: "gate:cache:books:", ttl: 5 * time.Minute}, true
 	case strings.HasPrefix(path, "/api/v1/music"):
 		return cacheRule{namespace: "gate:cache:music:", ttl: 5 * time.Minute}, true
-	case strings.HasPrefix(path, "/api/v1/telegram/catalog"):
+	case strings.HasPrefix(path, "/api/v1/telegram/catalog"), strings.HasPrefix(path, "/api/v1/cloud/catalog"):
 		return cacheRule{namespace: "gate:cache:tg_catalog:", ttl: 2 * time.Minute}, true
 	case path == "/api/v1/feed":
 		return cacheRule{namespace: "gate:cache:feed:", ttl: 60 * time.Second}, true
@@ -137,7 +137,7 @@ func invalidationPrefixesForMutation(path string) []string {
 		return []string{"gate:cache:books:"}
 	case strings.Contains(path, "/music"):
 		return []string{"gate:cache:music:"}
-	case strings.Contains(path, "/telegram"):
+	case strings.Contains(path, "/telegram"), strings.Contains(path, "/cloud"):
 		return []string{"gate:cache:tg_catalog:", "gate:cache:feed:"}
 	case strings.Contains(path, "/feed"):
 		return []string{"gate:cache:feed:"}

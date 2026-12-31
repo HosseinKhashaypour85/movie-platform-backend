@@ -161,7 +161,7 @@ func (h *Handler) ListFeed(w http.ResponseWriter, r *http.Request) {
 			Title:           title,
 			Caption:         caption,
 			PosterURL:       resolvePoster(s.AdminNote),
-			StreamURL:       fmt.Sprintf("/api/v1/telegram/stream/%d", s.ID),
+			StreamURL:       fmt.Sprintf("/api/v1/cloud/stream/%d", s.ID),
 			ClipStartRatio:  highlightRatios[i%len(highlightRatios)],
 			ClipDurationSec: 30,
 			HighlightLabel:  highlightLabels[i%len(highlightLabels)],

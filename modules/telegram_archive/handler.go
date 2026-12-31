@@ -607,7 +607,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	seriesGroups := make(map[string][]Submission)
 	for i := range items {
 		if strings.TrimSpace(items[i].TelegramFileID) != "" {
-			items[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", items[i].ID)
+			items[i].SourceURL = fmt.Sprintf("/api/v1/cloud/stream/%d", items[i].ID)
 		}
 		items[i].PosterURL = resolvePosterFromNote(items[i].AdminNote)
 		if items[i].Kind == "series" && strings.TrimSpace(items[i].SeriesKey) != "" {
@@ -680,7 +680,7 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	item.SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", item.ID)
+	item.SourceURL = fmt.Sprintf("/api/v1/cloud/stream/%d", item.ID)
 	item.PosterURL = resolvePosterFromNote(item.AdminNote)
 	item.Title = stripForeignLinks(item.Title)
 	item.Caption = stripForeignLinks(item.Caption)
@@ -707,7 +707,7 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 			groupMap := make(map[string]*episodeEntry)
 			groupOrder := make([]string, 0)
 			for i := range rawEps {
-				rawEps[i].SourceURL = fmt.Sprintf("/api/v1/telegram/stream/%d", rawEps[i].ID)
+				rawEps[i].SourceURL = fmt.Sprintf("/api/v1/cloud/stream/%d", rawEps[i].ID)
 				rawEps[i].PosterURL = resolvePosterFromNote(rawEps[i].AdminNote)
 				if rawEps[i].PosterURL == "" {
 					rawEps[i].PosterURL = item.PosterURL
@@ -770,7 +770,7 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 			allQualities = append(allQualities, qualityOption{
 				ID:        s.ID,
 				Quality:   qLabel,
-				SourceURL: fmt.Sprintf("/api/v1/telegram/stream/%d", s.ID),
+				SourceURL: fmt.Sprintf("/api/v1/cloud/stream/%d", s.ID),
 			})
 		}
 		sort.Slice(allQualities, func(a, b int) bool {
@@ -991,6 +991,10 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/telegram/catalog", h.ListPublishedCloudCatalog)
 	r.Get("/telegram/catalog/{id}", h.GetPublishedCloudItem)
 	r.Get("/telegram/stream/{id}", h.StreamTelegramFile)
+	// DPI-safe neutral aliases (no "telegram" keyword in plain HTTP URLs)
+	r.Get("/cloud/catalog", h.ListPublishedCloudCatalog)
+	r.Get("/cloud/catalog/{id}", h.GetPublishedCloudItem)
+	r.Get("/cloud/stream/{id}", h.StreamTelegramFile)
 }
 
 func RegisterAdminRoutes(r chi.Router, h *Handler) {

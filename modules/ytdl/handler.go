@@ -272,7 +272,7 @@ func (h *Handler) ytdlpFlatSearch(ctx context.Context, q string) []YouTubeSearch
 			Channel:   ch,
 			Duration:  e.DurationString,
 			Views:     views,
-			Thumbnail: "/api/v1/youtube/thumb?id=" + e.ID,
+			Thumbnail: "/api/v1/video/thumb?id=" + e.ID,
 		})
 	}
 	return out
@@ -377,7 +377,7 @@ func parseYTInitialDataSearch(html string) []YouTubeSearchItem {
 							Duration:      strings.TrimSpace(ytText(vr["lengthText"])),
 							Views:         strings.TrimSpace(ytText(vr["shortViewCountText"])),
 							PublishedText: strings.TrimSpace(ytText(vr["publishedTimeText"])),
-							Thumbnail:     "/api/v1/youtube/thumb?id=" + vid,
+							Thumbnail:     "/api/v1/video/thumb?id=" + vid,
 						})
 					}
 				}
@@ -508,7 +508,7 @@ func (h *Handler) resolveWithYTDLP(ctx context.Context, targetURL string, isYouT
 
 	thumb := ""
 	if isYouTube && reYTID.MatchString(parsed.ID) {
-		thumb = "/api/v1/youtube/thumb?id=" + parsed.ID
+		thumb = "/api/v1/video/thumb?id=" + parsed.ID
 	} else if strings.HasPrefix(parsed.Thumbnail, "http") {
 		thumb = "/api/v1/downloader/thumb?url=" + url.QueryEscape(parsed.Thumbnail)
 	}
@@ -614,7 +614,7 @@ func (h *Handler) resolveWithYTDLP(ctx context.Context, targetURL string, isYouT
 
 	for i := range formats {
 		if isYouTube && reYTID.MatchString(parsed.ID) {
-			formats[i].StreamURL = fmt.Sprintf("/api/v1/youtube/stream?id=%s&format=%s", url.QueryEscape(parsed.ID), url.QueryEscape(formats[i].FormatID))
+			formats[i].StreamURL = fmt.Sprintf("/api/v1/video/stream?id=%s&format=%s", url.QueryEscape(parsed.ID), url.QueryEscape(formats[i].FormatID))
 			formats[i].DownloadURL = formats[i].StreamURL + "&download=1"
 		} else {
 			formats[i].DownloadURL = fmt.Sprintf("/api/v1/downloader/download?url=%s&format=%s", url.QueryEscape(targetURL), url.QueryEscape(formats[i].FormatID))
