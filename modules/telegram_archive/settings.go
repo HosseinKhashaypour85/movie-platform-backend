@@ -89,6 +89,8 @@ func (b *Bot) getSettings() BotSettings {
 
 func groupCategoryLabelFa(cat string) string {
 	switch cat {
+	case "multi":
+		return "🌐 چندمنظوره (مولتی)"
 	case "anime":
 		return "🎌 انیمه"
 	case "series":
@@ -138,6 +140,7 @@ func groupBindKeyboard() map[string]any {
 			},
 			{
 				{"text": "🎌 گروه انیمه", "callback_data": "grp:anime"},
+				{"text": "🌐 چندمنظوره (مولتی)", "callback_data": "grp:multi"},
 			},
 			{
 				{"text": "🎵 گروه موزیک", "callback_data": "grp:music"},
@@ -157,7 +160,7 @@ func (b *Bot) handleGroupBindCallback(ctx context.Context, cq *CallbackQuery, ca
 	}
 	chatID := cq.Message.Chat.ID
 	msgID := cq.Message.MessageID
-	if cat != "movie" && cat != "series" && cat != "anime" && cat != "music" && cat != "book" {
+	if cat != "movie" && cat != "series" && cat != "anime" && cat != "music" && cat != "book" && cat != "multi" {
 		b.answerCallback(ctx, cq.ID, "نوع نامعتبر")
 		return
 	}

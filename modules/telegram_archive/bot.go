@@ -290,6 +290,9 @@ func (b *Bot) setPosterDraft(chatID int64, d *pendingPosterDraft) {
 	b.drafts[chatID] = d
 }
 
+// getActivePosterDraft returns the recent poster draft for chatID without deleting it immediately,
+// so forwarding [Poster -> 1080p -> 720p -> 480p] back-to-back attaches the exact same poster & clean title
+// to ALL qualities of the movie (expires after 2 minutes or when a new poster arrives).
 func (b *Bot) consumePosterDraft(chatID int64) *pendingPosterDraft {
 	b.draftMu.Lock()
 	defer b.draftMu.Unlock()
@@ -297,11 +300,24 @@ func (b *Bot) consumePosterDraft(chatID int64) *pendingPosterDraft {
 	if !ok || d == nil {
 		return nil
 	}
-	delete(b.drafts, chatID)
-	if time.Since(d.CreatedAt) > 10*time.Minute {
+	if time.Since(d.CreatedAt) > 2*time.Minute {
+		delete(b.drafts, chatID)
 		return nil
 	}
-	return d
+	cp := *d
+	return &cp
+}
+
+func isTeaserOrTrailer(title, caption, fileName string) bool {
+	low := strings.ToLower(title + " " + caption + " " + fileName)
+	return strings.Contains(low, "تیزر") ||
+		strings.Contains(low, "تيزر") ||
+		strings.Contains(low, "تریلر") ||
+		strings.Contains(low, "تريلر") ||
+		strings.Contains(low, "پیش‌نمایش") ||
+		strings.Contains(low, "پیش نمایش") ||
+		strings.Contains(low, "trailer") ||
+		strings.Contains(low, "teaser")
 }
 
 func applyPosterDraft(sub *Submission, draft *pendingPosterDraft) bool {
@@ -1541,6 +1557,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	// In groups, ignore normal text chatter from admins so everyday conversation never triggers poster buffering.
 	// Admins can send/forward a Photo (poster+caption), Video, Audio, Document, or use /upload commands.
 	if isGroup && fileID == "" {
+		return
+	}
+
+	// Auto-skip teaser/trailer clips so they don't pollute the archive or override the movie's poster draft!
+	if fileID != "" && fileType != "photo" && isTeaserOrTrailer(fileName, msg.Caption, text) {
 		return
 	}
 
