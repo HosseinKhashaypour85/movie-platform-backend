@@ -13,13 +13,14 @@ import (
 )
 
 type BotSettings struct {
-	WelcomeText    string  `json:"welcome_text"`
-	AutoPublish    bool    `json:"auto_publish"`
-	AutoCleanTitle bool    `json:"auto_clean_title"`
-	AutoFeatured   bool    `json:"auto_featured"`
-	DefaultKind    string  `json:"default_kind"`
-	CaptionFooter  string  `json:"caption_footer"`
-	ExtraAdminIDs  []int64 `json:"extra_admin_ids"`
+	WelcomeText    string            `json:"welcome_text"`
+	AutoPublish    bool              `json:"auto_publish"`
+	AutoCleanTitle bool              `json:"auto_clean_title"`
+	AutoFeatured   bool              `json:"auto_featured"`
+	DefaultKind    string            `json:"default_kind"`
+	CaptionFooter  string            `json:"caption_footer"`
+	ExtraAdminIDs  []int64           `json:"extra_admin_ids"`
+	GroupBindings  map[string]string `json:"group_bindings,omitempty"`
 }
 
 func defaultBotSettings() BotSettings {
@@ -77,7 +78,106 @@ func (b *Bot) getSettings() BotSettings {
 	defer b.settingsMu.RUnlock()
 	cp := b.settings
 	cp.ExtraAdminIDs = append([]int64(nil), b.settings.ExtraAdminIDs...)
+	if len(b.settings.GroupBindings) > 0 {
+		cp.GroupBindings = make(map[string]string, len(b.settings.GroupBindings))
+		for k, v := range b.settings.GroupBindings {
+			cp.GroupBindings[k] = v
+		}
+	}
 	return cp
+}
+
+func groupCategoryLabelFa(cat string) string {
+	switch cat {
+	case "anime":
+		return "🎌 انیمه"
+	case "series":
+		return "📺 سریال"
+	case "movie":
+		return "🎬 فیلم"
+	case "music":
+		return "🎵 موزیک"
+	case "book":
+		return "📚 کتاب"
+	default:
+		return "📂 خودکار"
+	}
+}
+
+// resolveGroupCategory returns the explicit /bind category for chatID, or auto-detects from the group's Telegram title.
+func (b *Bot) resolveGroupCategory(chatID int64, chatTitle string) string {
+	s := b.getSettings()
+	if s.GroupBindings != nil {
+		if bound, ok := s.GroupBindings[strconv.FormatInt(chatID, 10)]; ok && bound != "" {
+			return bound
+		}
+	}
+	low := strings.ToLower(strings.TrimSpace(chatTitle))
+	switch {
+	case strings.Contains(low, "انیمه") || strings.Contains(low, "انيمه") || strings.Contains(low, "anime"):
+		return "anime"
+	case strings.Contains(low, "سریال") || strings.Contains(low, "سريال") || strings.Contains(low, "series"):
+		return "series"
+	case strings.Contains(low, "فیلم") || strings.Contains(low, "فيلم") || strings.Contains(low, "movie"):
+		return "movie"
+	case strings.Contains(low, "موزیک") || strings.Contains(low, "موزيك") || strings.Contains(low, "آهنگ") || strings.Contains(low, "music"):
+		return "music"
+	case strings.Contains(low, "کتاب") || strings.Contains(low, "رمان") || strings.Contains(low, "book"):
+		return "book"
+	default:
+		return ""
+	}
+}
+
+func groupBindKeyboard() map[string]any {
+	return map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "🎬 گروه فیلم", "callback_data": "grp:movie"},
+				{"text": "📺 گروه سریال", "callback_data": "grp:series"},
+			},
+			{
+				{"text": "🎌 گروه انیمه", "callback_data": "grp:anime"},
+			},
+			{
+				{"text": "🎵 گروه موزیک", "callback_data": "grp:music"},
+				{"text": "📚 گروه کتاب", "callback_data": "grp:book"},
+			},
+		},
+	}
+}
+
+func (b *Bot) handleGroupBindCallback(ctx context.Context, cq *CallbackQuery, cat string) {
+	if !b.isAdmin(cq.From.ID) {
+		b.answerCallback(ctx, cq.ID, "⛔ تنظیم نوع گروه فقط در اختیار مدیر اصلی است")
+		return
+	}
+	if cq.Message == nil {
+		return
+	}
+	chatID := cq.Message.Chat.ID
+	msgID := cq.Message.MessageID
+	if cat != "movie" && cat != "series" && cat != "anime" && cat != "music" && cat != "book" {
+		b.answerCallback(ctx, cq.ID, "نوع نامعتبر")
+		return
+	}
+	b.updateSettings(func(s *BotSettings) {
+		if s.GroupBindings == nil {
+			s.GroupBindings = make(map[string]string)
+		}
+		s.GroupBindings[strconv.FormatInt(chatID, 10)] = cat
+	})
+	b.answerCallback(ctx, cq.ID, "نوع گروه ثبت شد ✅")
+	txt := fmt.Sprintf(
+		"✅ این گروه با موفقیت روی حالت «%s» قفل شد!\n\n"+
+			"از این پس هر فایلی که ادمین‌های این گروه بفرستند، به‌صورت خودکار با همین دسته‌بندی ثبت شده و برای تایید نهایی به پی‌وی مدیر اصلی ارسال می‌شود.",
+		groupCategoryLabelFa(cat),
+	)
+	if msgID > 0 {
+		_ = b.editMessageText(ctx, chatID, msgID, txt, nil)
+	} else {
+		_ = b.sendMessage(ctx, chatID, txt)
+	}
 }
 
 func (b *Bot) updateSettings(fn func(s *BotSettings)) BotSettings {
@@ -263,22 +363,22 @@ func (b *Bot) handleSettingsCallback(ctx context.Context, cq *CallbackQuery, act
 		})
 		b.answerCallback(ctx, cq.ID, "نوع پیش‌فرض تغییر کرد ✅")
 	case "edit_welcome":
-		b.setEditState(userID, editState{SubID: 0, Field: "cfg_welcome"})
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_welcome"})
 		b.answerCallback(ctx, cq.ID, "متن خوش‌آمد را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "📝 متن جدید پیام خوش‌آمدگویی (/start) را ارسال کنید:")
 		return
 	case "edit_footer":
-		b.setEditState(userID, editState{SubID: 0, Field: "cfg_footer"})
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_footer"})
 		b.answerCallback(ctx, cq.ID, "متن امضا را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "🏷 متن امضا/فوتر خودکار توضیحات را بفرستید (برای حذف امضا کلمه «حذف» را بفرستید):")
 		return
 	case "add_admin":
-		b.setEditState(userID, editState{SubID: 0, Field: "cfg_add_admin"})
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_add_admin"})
 		b.answerCallback(ctx, cq.ID, "آیدی عددی ادمین را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "👤 آیدی عددی تلگرام ادمین جدید را ارسال کنید (مثلاً 5511971794):")
 		return
 	case "rem_admin":
-		b.setEditState(userID, editState{SubID: 0, Field: "cfg_rem_admin"})
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_rem_admin"})
 		b.answerCallback(ctx, cq.ID, "آیدی عددی ادمین را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "🗑 آیدی عددی ادمینی که می‌خواهید از لیست ادمین‌های اضافه حذف شود را ارسال کنید:")
 		return

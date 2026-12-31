@@ -160,7 +160,7 @@ type Bot struct {
 	client *http.Client
 
 	editMu    sync.Mutex
-	editState map[int64]editState
+	editState map[string]editState
 
 	draftMu sync.Mutex
 	drafts  map[int64]*pendingPosterDraft
@@ -169,7 +169,7 @@ type Bot struct {
 	settings   BotSettings
 
 	modeMu      sync.Mutex
-	uploadModes map[int64]*uploadSession
+	uploadModes map[string]*uploadSession
 
 	groupAdminMu    sync.Mutex
 	groupAdminCache map[string]groupAdminEntry
@@ -208,10 +208,10 @@ func NewBot(db *gorm.DB, cfg Config) *Bot {
 		db:              db,
 		cfg:             cfg,
 		client:          newTelegramHTTPClient(40 * time.Second),
-		editState:       make(map[int64]editState),
+		editState:       make(map[string]editState),
 		drafts:          make(map[int64]*pendingPosterDraft),
 		settings:        loadBotSettings(),
-		uploadModes:     make(map[int64]*uploadSession),
+		uploadModes:     make(map[string]*uploadSession),
 		groupAdminCache: make(map[string]groupAdminEntry),
 	}
 }
@@ -720,7 +720,19 @@ func kindPickerKeyboard(subID uint) map[string]any {
 }
 
 func (b *Bot) notifyAdminsForConfirm(ctx context.Context, sub Submission) {
-	text := confirmCardText(sub)
+	b.notifyAdminsForConfirmFromGroup(ctx, sub, "", "")
+}
+
+func (b *Bot) notifyAdminsForConfirmFromGroup(ctx context.Context, sub Submission, groupTitle, groupCat string) {
+	header := ""
+	if strings.TrimSpace(groupTitle) != "" {
+		catNote := ""
+		if groupCat != "" {
+			catNote = " (" + groupCategoryLabelFa(groupCat) + ")"
+		}
+		header = fmt.Sprintf("📍 ارسال‌شده از گروه «%s»%s\n\n", strings.TrimSpace(groupTitle), catNote)
+	}
+	text := header + confirmCardText(sub)
 	kb := confirmCardKeyboard(sub.ID, sub.Kind)
 	for _, adminID := range b.allAdminIDs() {
 		_ = b.sendMessageWithMarkup(ctx, adminID, text, kb)
@@ -904,6 +916,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		b.handleSettingsCallback(ctx, cq, parts[1])
 		return
 	}
+	if action == "grp" {
+		b.handleGroupBindCallback(ctx, cq, parts[1])
+		return
+	}
 	if action == "mode" {
 		b.handleModeCallback(ctx, cq, parts)
 		return
@@ -932,7 +948,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 			b.answerCallback(ctx, cq.ID, "⛔ تایید نهایی و انتشار فقط توسط مدیر اصلی انجام می‌شود")
 			return
 		}
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		if err := b.publishSubmission(ctx, &sub); err != nil {
 			b.answerCallback(ctx, cq.ID, "خطا در انتشار")
 			return
@@ -951,7 +967,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 			b.answerCallback(ctx, cq.ID, "⛔ حذف محتوا فقط توسط مدیر اصلی انجام می‌شود")
 			return
 		}
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		_ = b.db.Delete(&Submission{}, subID).Error
 		b.answerCallback(ctx, cq.ID, "🗑 حذف شد")
 		if msgID > 0 {
@@ -959,17 +975,17 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		}
 
 	case "edt_title":
-		b.setEditState(userID, editState{SubID: subID, Field: "title"})
+		b.setEditState(chatID, userID, editState{SubID: subID, Field: "title"})
 		b.answerCallback(ctx, cq.ID, "عنوان جدید را بفرستید")
 		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("✏️ عنوان جدید برای #%d (%s) را ارسال کنید:", sub.ID, sub.Title))
 
 	case "edt_desc":
-		b.setEditState(userID, editState{SubID: subID, Field: "desc"})
+		b.setEditState(chatID, userID, editState{SubID: subID, Field: "desc"})
 		b.answerCallback(ctx, cq.ID, "توضیحات جدید را بفرستید")
 		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("📝 توضیحات جدید (یا نام خواننده/نویسنده) برای #%d را ارسال کنید:", sub.ID))
 
 	case "edt_poster":
-		b.setEditState(userID, editState{SubID: subID, Field: "poster"})
+		b.setEditState(chatID, userID, editState{SubID: subID, Field: "poster"})
 		b.answerCallback(ctx, cq.ID, "عکس پوستر را بفرستید")
 		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("🖼 عکس پوستر برای #%d را بفرستید (یا لینک مستقیم عکس را ارسال کنید):", sub.ID))
 
@@ -1088,7 +1104,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		}
 
 	case "manual_ep":
-		b.setEditState(userID, editState{SubID: subID, Field: "episode"})
+		b.setEditState(chatID, userID, editState{SubID: subID, Field: "episode"})
 		b.answerCallback(ctx, cq.ID, "شماره قسمت را بفرستید")
 		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("🔢 شماره قسمت را بفرستید (مثلاً: 3 یا فصل 1 قسمت 3 یا 2-5) برای #%d:", sub.ID))
 
@@ -1153,22 +1169,25 @@ func (b *Bot) publishSubmission(_ context.Context, sub *Submission) error {
 	return nil
 }
 
-func (b *Bot) setEditState(userID int64, st editState) {
+func (b *Bot) setEditState(chatID, userID int64, st editState) {
 	b.editMu.Lock()
-	b.editState[userID] = st
+	if b.editState == nil {
+		b.editState = make(map[string]editState)
+	}
+	b.editState[chatUserKey(chatID, userID)] = st
 	b.editMu.Unlock()
 }
 
-func (b *Bot) getEditState(userID int64) (editState, bool) {
+func (b *Bot) getEditState(chatID, userID int64) (editState, bool) {
 	b.editMu.Lock()
-	st, ok := b.editState[userID]
+	st, ok := b.editState[chatUserKey(chatID, userID)]
 	b.editMu.Unlock()
 	return st, ok
 }
 
-func (b *Bot) clearEditState(userID int64) {
+func (b *Bot) clearEditState(chatID, userID int64) {
 	b.editMu.Lock()
-	delete(b.editState, userID)
+	delete(b.editState, chatUserKey(chatID, userID))
 	b.editMu.Unlock()
 }
 
@@ -1249,23 +1268,50 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	text := strings.TrimSpace(msg.Text)
 	cmd := normalizeBotCommand(text)
+	groupCat := ""
+	if isGroup {
+		groupCat = b.resolveGroupCategory(chatID, msg.Chat.Title)
+	}
 
 	if cmd == "/start" || cmd == "/help" {
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		s := b.getSettings()
-		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText, uploadModePickerKeyboard())
+		extra := ""
+		if isGroup {
+			extra = fmt.Sprintf("\n\n📍 وضعیت این گروه: %s\n(برای تغییر نوع گروه، مدیر اصلی می‌تواند دستور /bind را ارسال کند.)", groupCategoryLabelFa(groupCat))
+		}
+		_ = b.sendMessageWithMarkup(ctx, chatID, s.WelcomeText+extra, uploadModePickerKeyboard())
+		return
+	}
+
+	if cmd == "/bind" || cmd == "/setgroup" {
+		if !isGroup {
+			_ = b.sendMessage(ctx, chatID, "این دستور مخصوص گروه‌هاست؛ آن را داخل گروه فیلم، سریال یا انیمه ارسال کنید.")
+			return
+		}
+		if !b.isAdmin(userID) {
+			return
+		}
+		b.clearEditState(chatID, userID)
+		curLabel := groupCategoryLabelFa(groupCat)
+		_ = b.sendMessageWithMarkup(
+			ctx,
+			chatID,
+			fmt.Sprintf("🏷 تنظیم نوع این گروه («%s»)\nوضعیت فعلی: %s\n\nنوع محتوای این گروه را انتخاب کنید:", msg.Chat.Title, curLabel),
+			groupBindKeyboard(),
+		)
 		return
 	}
 
 	if cmd == "/upload" || cmd == "/mode" || cmd == "/new" {
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		_ = b.sendMessageWithMarkup(ctx, chatID, "📤 ابتدا نوع محتوایی که می‌خواهید ارسال کنید را انتخاب کنید:", uploadModePickerKeyboard())
 		return
 	}
 
 	if cmd == "/done" || cmd == "/cancel" {
-		b.clearEditState(userID)
-		b.setUploadSession(userID, nil)
+		b.clearEditState(chatID, userID)
+		b.setUploadSession(chatID, userID, nil)
 		_ = b.sendMessageWithMarkup(ctx, chatID, "✅ حالت ارسال دسته‌ای بسته شد.", uploadModePickerKeyboard())
 		return
 	}
@@ -1277,35 +1323,41 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			}
 			return
 		}
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
 		return
 	}
 
-	// Handle active edit state (bot settings, batch series name, or submission title / desc / poster / episode)
-	if st, editing := b.getEditState(userID); editing {
-		if st.Field == "mode_series_name" {
+	// Handle active edit state (bot settings, batch series/anime name, or submission title / desc / poster / episode)
+	if st, editing := b.getEditState(chatID, userID); editing {
+		if st.Field == "mode_series_name" || st.Field == "mode_anime_name" {
 			seriesName := cleanMovieTitle(text)
 			if seriesName == "" || seriesName == "بدون عنوان" {
-				_ = b.sendMessage(ctx, chatID, "لطفاً نام معتبر سریال را ارسال کنید.")
+				_ = b.sendMessage(ctx, chatID, "لطفاً نام معتبر را ارسال کنید.")
 				return
 			}
 			seriesName = truncateRunes(seriesName, 180)
-			b.clearEditState(userID)
-			b.setUploadSession(userID, &uploadSession{
+			isAnime := st.Field == "mode_anime_name" || groupCat == "anime"
+			b.clearEditState(chatID, userID)
+			b.setUploadSession(chatID, userID, &uploadSession{
 				Kind:           "series",
+				IsAnime:        isAnime,
 				SeriesKey:      seriesName,
 				Season:         1,
 				CurrentEpisode: 0,
 				NextEpisode:    1,
 				AgeRating:      "16+",
 			})
+			label := "سریال"
+			if isAnime {
+				label = "انیمه"
+			}
 			_ = b.sendMessageWithMarkup(
 				ctx,
 				chatID,
 				fmt.Sprintf(
-					"📺 نام سریال «%s» ثبت شد!\n\n🔞 حالا رده سنی این سریال را انتخاب کنید:",
-					seriesName,
+					"📺 نام %s «%s» ثبت شد!\n\n🔞 حالا رده سنی را انتخاب کنید:",
+					label, seriesName,
 				),
 				ageRatingPickerKeyboard(),
 			)
@@ -1319,7 +1371,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 					return
 				}
 				b.updateSettings(func(s *BotSettings) { s.WelcomeText = text })
-				b.clearEditState(userID)
+				b.clearEditState(chatID, userID)
 				_ = b.sendMessageWithMarkup(ctx, chatID, "✅ پیام خوش‌آمدگویی ذخیره شد!\n\n"+b.settingsCardText(), b.settingsCardKeyboard())
 				return
 			case "cfg_footer":
@@ -1328,7 +1380,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 					val = ""
 				}
 				b.updateSettings(func(s *BotSettings) { s.CaptionFooter = val })
-				b.clearEditState(userID)
+				b.clearEditState(chatID, userID)
 				_ = b.sendMessageWithMarkup(ctx, chatID, "✅ امضای توضیحات ذخیره شد!\n\n"+b.settingsCardText(), b.settingsCardKeyboard())
 				return
 			case "cfg_add_admin":
@@ -1345,7 +1397,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 					}
 					s.ExtraAdminIDs = append(s.ExtraAdminIDs, newID)
 				})
-				b.clearEditState(userID)
+				b.clearEditState(chatID, userID)
 				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ ادمین %d اضافه شد!\n\n", newID)+b.settingsCardText(), b.settingsCardKeyboard())
 				return
 			case "cfg_rem_admin":
@@ -1363,7 +1415,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 					}
 					s.ExtraAdminIDs = kept
 				})
-				b.clearEditState(userID)
+				b.clearEditState(chatID, userID)
 				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ ادمین %d از لیست اضافه حذف شد.\n\n", remID)+b.settingsCardText(), b.settingsCardKeyboard())
 				return
 			}
@@ -1371,7 +1423,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 		var sub Submission
 		if err := b.db.First(&sub, st.SubID).Error; err != nil {
-			b.clearEditState(userID)
+			b.clearEditState(chatID, userID)
 			_ = b.sendMessage(ctx, chatID, "محتوای مورد نظر یافت نشد.")
 			return
 		}
@@ -1392,7 +1444,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				}
 			}
 			_ = b.db.Model(&sub).Updates(updates).Error
-			b.clearEditState(userID)
+			b.clearEditState(chatID, userID)
 			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ عنوان به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 
@@ -1403,7 +1455,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			}
 			_ = b.db.Model(&sub).Update("caption", text).Error
 			sub.Caption = text
-			b.clearEditState(userID)
+			b.clearEditState(chatID, userID)
 			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ توضیحات به‌روزرسانی شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 
@@ -1449,7 +1501,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			sub.SeasonNumber = sNum
 			sub.EpisodeNumber = eNum
 			sub.Title = newTitle
-			b.clearEditState(userID)
+			b.clearEditState(chatID, userID)
 			_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ فصل %d، قسمت %d ثبت شد!\n\n", sNum, eNum)+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 
@@ -1471,7 +1523,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			}
 			_ = b.db.Model(&sub).Update("admin_note", posterURL).Error
 			sub.AdminNote = posterURL
-			b.clearEditState(userID)
+			b.clearEditState(chatID, userID)
 			_ = b.sendMessageWithMarkup(ctx, chatID, "✅ پوستر جدید ذخیره شد!\n\n"+confirmCardText(sub), confirmCardKeyboard(sub.ID, sub.Kind))
 			return
 		}
@@ -1497,9 +1549,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		caption = stripForeignLinks(text)
 	}
 
-	activeMode := b.getUploadSession(userID)
+	activeMode := b.getUploadSession(chatID, userID)
 
-	// Step 1: Photo (poster) or text-only info message -> attach to active Series batch OR buffer for Message 2
+	// Step 1: Photo (poster) or text-only info message -> attach to active Series/Anime batch OR buffer for Message 2
 	if fileID == "" || fileType == "photo" {
 		var posterURL string
 		if len(msg.Photo) > 0 {
@@ -1509,7 +1561,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			}
 		}
 		if activeMode != nil && activeMode.Kind == "series" && activeMode.SeriesKey != "" {
-			b.updateUploadSession(userID, func(s *uploadSession) {
+			b.updateUploadSession(chatID, userID, func(s *uploadSession) {
 				if posterURL != "" {
 					s.PosterURL = posterURL
 				}
@@ -1520,7 +1572,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			_ = b.sendMessageWithMarkup(
 				ctx,
 				chatID,
-				fmt.Sprintf("🖼 پوستر و توضیحات برای تمام قسمت‌های سریال «%s» ثبت شد!\n\n📤 حالا قسمت‌های سریال را پشت سر هم فوروارد کنید.", activeMode.SeriesKey),
+				fmt.Sprintf("🖼 پوستر و توضیحات برای تمام قسمت‌های «%s» ثبت شد!\n\n📤 حالا قسمت‌ها را پشت سر هم فوروارد کنید.", activeMode.SeriesKey),
 				activeBatchKeyboard("series"),
 			)
 			return
@@ -1528,6 +1580,13 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		t, k := detectKindAndTitle(msg, "", "", caption)
 		if activeMode != nil && activeMode.Kind != "" {
 			k = activeMode.Kind
+		} else if groupCat != "" {
+			switch groupCat {
+			case "anime", "series":
+				k = "series"
+			case "movie", "music", "book":
+				k = groupCat
+			}
 		}
 		b.setPosterDraft(chatID, &pendingPosterDraft{
 			PosterURL: posterURL,
@@ -1543,20 +1602,50 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		_ = b.sendMessage(
 			ctx,
 			chatID,
-			fmt.Sprintf("%s «%s» دریافت شد!\n\n📤 حالا پیام دوم (فایل فیلم، سریال، کتاب یا موزیک) را فوروارد کنید تا خودکار به هم متصل شوند.", posterNote, t),
+			fmt.Sprintf("%s «%s» دریافت شد!\n\n📤 حالا پیام دوم (فایل) را فوروارد کنید تا خودکار به هم متصل شوند.", posterNote, t),
 		)
 		return
 	}
 
 	botCfg := b.getSettings()
 	title, kind := detectKindAndTitle(msg, fileType, fileName, caption)
+	isAnimeUpload := groupCat == "anime" || (activeMode != nil && activeMode.IsAnime)
 	if activeMode != nil && activeMode.Kind != "" {
 		kind = activeMode.Kind
+	} else if groupCat != "" {
+		switch groupCat {
+		case "anime":
+			_, _, epCheck := parseSeriesMeta(fileName+" "+title, caption)
+			if epCheck > 0 || kind == "series" {
+				kind = "series"
+			} else {
+				kind = "series"
+			}
+		case "series":
+			kind = "series"
+		case "movie":
+			kind = "movie"
+		case "music", "book":
+			kind = groupCat
+		}
 	} else if kind == "movie" && botCfg.DefaultKind != "" && botCfg.DefaultKind != "movie" {
 		kind = botCfg.DefaultKind
 	}
 
-	// Fast Batch Series Mode: automatically unify every forwarded episode under activeMode.SeriesKey with multi-quality & age rating!
+	ensureAnimeTag := func(c string) string {
+		if !isAnimeUpload {
+			return c
+		}
+		if strings.Contains(c, "انیمه") || strings.Contains(strings.ToLower(c), "anime") {
+			return c
+		}
+		if strings.TrimSpace(c) == "" {
+			return "ژانر: انیمه"
+		}
+		return "ژانر: انیمه\n" + c
+	}
+
+	// Fast Batch Series/Anime Mode: automatically unify every forwarded episode under activeMode.SeriesKey with multi-quality & age rating!
 	if activeMode != nil && activeMode.Kind == "series" && activeMode.SeriesKey != "" {
 		_, parsedSeason, parsedEp := parseSeriesMeta(fileName+" "+title, caption)
 		sNum := activeMode.Season
@@ -1578,9 +1667,10 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		if epCaption == "" {
 			epCaption = caption
 		}
+		epCaption = ensureAnimeTag(epCaption)
 		isOwner := b.isAdmin(userID)
 		batchStatus := "pending"
-		if isOwner {
+		if isOwner && !isGroup {
 			batchStatus = "approved"
 		}
 		submission := Submission{
@@ -1598,7 +1688,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			AdminNote:      activeMode.PosterURL,
 			TelegramFileID: truncateRunes(fileID, 990),
 			FileType:       truncateRunes(fileType, 48),
-			IsFeatured:     isOwner && botCfg.AutoFeatured,
+			IsFeatured:     isOwner && !isGroup && botCfg.AutoFeatured,
 			Status:         batchStatus,
 		}
 		if err := b.db.Create(&submission).Error; err != nil {
@@ -1607,36 +1697,36 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				return
 			}
 			log.Printf("failed to save batch episode: %v", err)
-			_ = b.sendMessage(ctx, chatID, "خطا در ذخیره قسمت سریال.")
+			_ = b.sendMessage(ctx, chatID, "خطا در ذخیره قسمت.")
 			return
 		}
 		streamPath := fmt.Sprintf("/api/v1/telegram/stream/%d", submission.ID)
 		_ = b.db.Model(&submission).Update("source_url", streamPath).Error
 		submission.SourceURL = streamPath
-		b.updateUploadSession(userID, func(s *uploadSession) {
+		b.updateUploadSession(chatID, userID, func(s *uploadSession) {
 			s.Season = sNum
 			s.CurrentEpisode = eNum
 			s.NextEpisode = eNum + 1
 			s.SameEpisode = false
 			s.Count++
 		})
-		if isOwner {
+		if batchStatus == "approved" {
 			_ = b.sendMessageWithMarkup(
 				ctx,
 				chatID,
 				fmt.Sprintf(
-					"✅ قسمت %d از فصل %d سریال «%s» ثبت و منتشر شد!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d\n\nاگر کیفیت دیگری برای همین قسمت %d دارید دکمه «کیفیت دیگر» را بزنید یا فایل بعدی را بفرستید:",
-					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID, eNum,
+					"✅ قسمت %d از فصل %d «%s» ثبت و منتشر شد!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d",
+					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID,
 				),
 				seriesBatchEpisodeKeyboard(eNum, ageRating),
 			)
 		} else {
-			b.notifyAdminsForConfirm(ctx, submission)
+			b.notifyAdminsForConfirmFromGroup(ctx, submission, msg.Chat.Title, groupCat)
 			_ = b.sendMessageWithMarkup(
 				ctx,
 				chatID,
 				fmt.Sprintf(
-					"📥 قسمت %d از فصل %d سریال «%s» ثبت شد و در انتظار تایید نهایی مدیر اصلی است!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d",
+					"📥 قسمت %d از فصل %d «%s» ثبت شد و برای تایید نهایی به مدیر اصلی ارسال گردید!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d",
 					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID,
 				),
 				seriesBatchEpisodeKeyboard(eNum, ageRating),
@@ -1654,14 +1744,15 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		Quality:        detectedQ,
 		AgeRating:      detectAgeRating(title + " " + caption),
 		Title:          truncateRunes(title, 240),
-		Caption:        caption,
+		Caption:        ensureAnimeTag(caption),
 		TelegramFileID: truncateRunes(fileID, 990),
 		FileType:       truncateRunes(fileType, 48),
-		IsFeatured:     botCfg.AutoFeatured,
+		IsFeatured:     b.isAdmin(userID) && !isGroup && botCfg.AutoFeatured,
 		Status:         "pending",
 	}
 	// Step 2: Automatically attach buffered Poster & Description from Message 1
 	paired := applyPosterDraft(&submission, b.consumePosterDraft(chatID))
+	submission.Caption = ensureAnimeTag(submission.Caption)
 	if botCfg.AutoCleanTitle {
 		submission.Title = cleanMovieTitle(submission.Title)
 	}
@@ -1692,7 +1783,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	}
 
 	isOwner := b.isAdmin(userID)
-	if isOwner && botCfg.AutoPublish {
+	if isOwner && !isGroup && botCfg.AutoPublish {
 		if err := b.publishSubmission(ctx, &submission); err == nil {
 			_ = b.sendMessage(
 				ctx,
@@ -1707,15 +1798,15 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	if paired {
 		prefix = "🔗 پوستر و توضیحات پیام اول به‌صورت خودکار به این فایل متصل شد!\n\n"
 	}
-	if !isOwner {
-		// Group admin uploaded content: notify platform owners in DM for final approval!
-		b.notifyAdminsForConfirm(ctx, submission)
+	if isGroup {
+		// In groups (فیلم / سریال / انیمه), always send final approval card to Owners' DM!
+		b.notifyAdminsForConfirmFromGroup(ctx, submission, msg.Chat.Title, groupCat)
 		_ = b.sendMessage(
 			ctx,
 			chatID,
 			fmt.Sprintf(
-				"%s📥 محتوای #%d («%s») دریافت شد و در صف تایید نهایی مدیر اصلی قرار گرفت.\nپس از تایید مدیر اصلی روی سایت و اپلیکیشن منتشر خواهد شد.",
-				prefix, submission.ID, submission.Title,
+				"%s📥 محتوای #%d («%s») در دسته‌بندی %s دریافت شد و برای تایید نهایی به پی‌وی مدیر اصلی ارسال گردید.",
+				prefix, submission.ID, submission.Title, groupCategoryLabelFa(groupCat),
 			),
 		)
 		return

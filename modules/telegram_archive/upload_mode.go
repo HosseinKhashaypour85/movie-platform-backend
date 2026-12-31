@@ -94,6 +94,7 @@ func normalizeAgeRating(raw string) string {
 
 type uploadSession struct {
 	Kind           string // "movie" | "series" | "music" | "book"
+	IsAnime        bool
 	SeriesKey      string
 	Season         int
 	CurrentEpisode int
@@ -105,13 +106,17 @@ type uploadSession struct {
 	Count          int
 }
 
-func (b *Bot) getUploadSession(userID int64) *uploadSession {
+func chatUserKey(chatID, userID int64) string {
+	return fmt.Sprintf("%d:%d", chatID, userID)
+}
+
+func (b *Bot) getUploadSession(chatID, userID int64) *uploadSession {
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
 	if b.uploadModes == nil {
 		return nil
 	}
-	s := b.uploadModes[userID]
+	s := b.uploadModes[chatUserKey(chatID, userID)]
 	if s == nil {
 		return nil
 	}
@@ -119,27 +124,29 @@ func (b *Bot) getUploadSession(userID int64) *uploadSession {
 	return &cp
 }
 
-func (b *Bot) setUploadSession(userID int64, s *uploadSession) {
+func (b *Bot) setUploadSession(chatID, userID int64, s *uploadSession) {
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
 	if b.uploadModes == nil {
-		b.uploadModes = make(map[int64]*uploadSession)
+		b.uploadModes = make(map[string]*uploadSession)
 	}
+	key := chatUserKey(chatID, userID)
 	if s == nil {
-		delete(b.uploadModes, userID)
+		delete(b.uploadModes, key)
 		return
 	}
-	b.uploadModes[userID] = s
+	b.uploadModes[key] = s
 }
 
-func (b *Bot) updateUploadSession(userID int64, fn func(s *uploadSession)) *uploadSession {
+func (b *Bot) updateUploadSession(chatID, userID int64, fn func(s *uploadSession)) *uploadSession {
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
-	if b.uploadModes == nil || b.uploadModes[userID] == nil {
+	key := chatUserKey(chatID, userID)
+	if b.uploadModes == nil || b.uploadModes[key] == nil {
 		return nil
 	}
-	fn(b.uploadModes[userID])
-	cp := *b.uploadModes[userID]
+	fn(b.uploadModes[key])
+	cp := *b.uploadModes[key]
 	return &cp
 }
 
@@ -149,6 +156,9 @@ func uploadModePickerKeyboard() map[string]any {
 			{
 				{"text": "🎬 ارسال فیلم", "callback_data": "mode:movie"},
 				{"text": "📺 ارسال سریال (دسته‌ای)", "callback_data": "mode:series"},
+			},
+			{
+				{"text": "🎌 ارسال انیمه (دسته‌ای)", "callback_data": "mode:anime"},
 			},
 			{
 				{"text": "🎵 ارسال موزیک", "callback_data": "mode:music"},
@@ -260,7 +270,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 
 	switch subAction {
 	case "menu":
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		b.answerCallback(ctx, cq.ID, "انتخاب نوع محتوا")
 		txt := "📤 ابتدا نوع محتوایی که می‌خواهید ارسال کنید را انتخاب کنید:"
 		if msgID > 0 {
@@ -270,19 +280,19 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 		}
 
 	case "exit":
-		prev := b.getUploadSession(userID)
-		b.setUploadSession(userID, nil)
-		b.clearEditState(userID)
+		prev := b.getUploadSession(chatID, userID)
+		b.setUploadSession(chatID, userID, nil)
+		b.clearEditState(chatID, userID)
 		b.answerCallback(ctx, cq.ID, "حالت دسته‌ای بسته شد ✅")
 		summary := "✅ حالت ارسال دسته‌ای به پایان رسید."
 		if prev != nil && prev.Kind == "series" && prev.SeriesKey != "" {
-			summary = fmt.Sprintf("✅ ارسال سریال «%s» به پایان رسید (%d قسمت در این نوبت ثبت شد).\nهمه قسمت‌ها زیر یک سریال واحد در سایت و اپ در دسترس هستند.", prev.SeriesKey, prev.Count)
+			summary = fmt.Sprintf("✅ ارسال «%s» به پایان رسید (%d قسمت در این نوبت ثبت شد).", prev.SeriesKey, prev.Count)
 		}
 		_ = b.sendMessageWithMarkup(ctx, chatID, summary, uploadModePickerKeyboard())
 
 	case "movie", "music", "book":
-		b.clearEditState(userID)
-		b.setUploadSession(userID, &uploadSession{Kind: subAction, Season: 1, NextEpisode: 1})
+		b.clearEditState(chatID, userID)
+		b.setUploadSession(chatID, userID, &uploadSession{Kind: subAction, Season: 1, NextEpisode: 1})
 		b.answerCallback(ctx, cq.ID, "حالت "+kindLabelFa(subAction)+" فعال شد ✅")
 		txt := fmt.Sprintf(
 			"✅ حالت ارسال روی «%s» تنظیم شد.\n\n"+
@@ -295,8 +305,14 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 			_ = b.sendMessageWithMarkup(ctx, chatID, txt, activeBatchKeyboard(subAction))
 		}
 
+	case "anime":
+		b.clearEditState(chatID, userID)
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "mode_anime_name"})
+		b.answerCallback(ctx, cq.ID, "نام انیمه را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "🎌 نام انیمه جدید را بنویسید (مثلاً: اتک آن تایتان):")
+
 	case "series":
-		b.clearEditState(userID)
+		b.clearEditState(chatID, userID)
 		b.answerCallback(ctx, cq.ID, "حالت ارسال سریال")
 		txt, kb := b.buildSeriesModeMenu()
 		if msgID > 0 {
@@ -306,7 +322,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 		}
 
 	case "series_new":
-		b.setEditState(userID, editState{SubID: 0, Field: "mode_series_name"})
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "mode_series_name"})
 		b.answerCallback(ctx, cq.ID, "نام سریال را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "📺 نام سریال جدید را بنویسید (مثلاً: پوست شیر):")
 
@@ -340,7 +356,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 			poster = resolvePosterFromNote(latest.AdminNote)
 		}
 		age := normalizeAgeRating(sample.AgeRating)
-		b.setUploadSession(userID, &uploadSession{
+		b.setUploadSession(chatID, userID, &uploadSession{
 			Kind:           "series",
 			SeriesKey:      sample.SeriesKey,
 			Season:         season,
@@ -379,7 +395,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 			return
 		}
 		age := normalizeAgeRating(parts[2])
-		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+		sess := b.updateUploadSession(chatID, userID, func(s *uploadSession) {
 			s.AgeRating = age
 		})
 		b.answerCallback(ctx, cq.ID, "رده سنی "+age+" ثبت شد ✅")
@@ -388,7 +404,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 			seriesName = sess.SeriesKey
 		}
 		txt := fmt.Sprintf(
-			"✅ سریال «%s» با رده سنی «%s» آماده دریافت است!\n\n"+
+			"✅ «%s» با رده سنی «%s» آماده دریافت است!\n\n"+
 				"۱) اگر پوستر و توضیحات دارید، اول عکس پوستر را بفرستید تا روی همه قسمت‌ها اعمال شود.\n"+
 				"۲) تمام قسمت‌ها و کیفیت‌های مختلف (480p / 720p / 1080p) را پشت سر هم فوروارد کنید.\n"+
 				"🎞 اگر چند فایل مربوط به یک قسمت باشند، خودکار زیر همان قسمت به عنوان کیفیت‌های مختلف ثبت می‌شوند!",
@@ -401,7 +417,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 		}
 
 	case "same_ep":
-		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+		sess := b.updateUploadSession(chatID, userID, func(s *uploadSession) {
 			if s.CurrentEpisode <= 0 {
 				s.CurrentEpisode = 1
 			}
@@ -420,7 +436,7 @@ func (b *Bot) handleModeCallback(ctx context.Context, cq *CallbackQuery, parts [
 		)
 
 	case "next_ep":
-		sess := b.updateUploadSession(userID, func(s *uploadSession) {
+		sess := b.updateUploadSession(chatID, userID, func(s *uploadSession) {
 			s.SameEpisode = false
 			if s.NextEpisode <= s.CurrentEpisode {
 				s.NextEpisode = s.CurrentEpisode + 1
