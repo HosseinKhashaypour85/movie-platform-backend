@@ -20,6 +20,7 @@ type BotSettings struct {
 	DefaultKind    string            `json:"default_kind"`
 	CaptionFooter  string            `json:"caption_footer"`
 	ExtraAdminIDs  []int64           `json:"extra_admin_ids"`
+	SubAdminIDs    []int64           `json:"sub_admin_ids,omitempty"`
 	GroupBindings  map[string]string `json:"group_bindings,omitempty"`
 }
 
@@ -78,6 +79,7 @@ func (b *Bot) getSettings() BotSettings {
 	defer b.settingsMu.RUnlock()
 	cp := b.settings
 	cp.ExtraAdminIDs = append([]int64(nil), b.settings.ExtraAdminIDs...)
+	cp.SubAdminIDs = append([]int64(nil), b.settings.SubAdminIDs...)
 	if len(b.settings.GroupBindings) > 0 {
 		cp.GroupBindings = make(map[string]string, len(b.settings.GroupBindings))
 		for k, v := range b.settings.GroupBindings {
@@ -242,6 +244,20 @@ func (b *Bot) allAdminIDs() []int64 {
 	return out
 }
 
+func (b *Bot) isSubAdmin(userID int64) bool {
+	if userID <= 0 {
+		return false
+	}
+	b.settingsMu.RLock()
+	defer b.settingsMu.RUnlock()
+	for _, id := range b.settings.SubAdminIDs {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	reQuotedTitle  = regexp.MustCompile(`["«《]([^"»》]{2,80})["»》]`)
 	reTitleNoise   = regexp.MustCompile(`(?i)(?:دانلود\s+فیلم|فایل\s+فیلم|فیلم\s+قدیمی|فیلم\s+سینمایی|ایرانی[_\s]قدیمی|عنوان\s+ویدیو\s*:?|نام\s+فیلم\s*:?|کیفیت\s+\S+|#\S+)`)
@@ -294,6 +310,14 @@ func (b *Bot) settingsCardText() string {
 	for _, id := range admins {
 		adminStrs = append(adminStrs, strconv.FormatInt(id, 10))
 	}
+	subStrs := make([]string, 0, len(s.SubAdminIDs))
+	for _, id := range s.SubAdminIDs {
+		subStrs = append(subStrs, strconv.FormatInt(id, 10))
+	}
+	subPreview := "ندارد"
+	if len(subStrs) > 0 {
+		subPreview = strings.Join(subStrs, " ، ")
+	}
 	footerPreview := s.CaptionFooter
 	if footerPreview == "" {
 		footerPreview = "ندارد"
@@ -305,13 +329,15 @@ func (b *Bot) settingsCardText() string {
 			"⭐ افزودن خودکار به کاروسل ویژه: %s\n"+
 			"📂 نوع پیش‌فرض محتوا: %s\n"+
 			"🏷 امضای خودکار توضیحات: %s\n"+
-			"👥 ادمین‌های مجاز: %s",
+			"👥 ادمین‌های اصلی (تایید نهایی): %s\n"+
+			"📤 شبه‌ادمین‌ها (فقط آپلود بدون تایید نهایی): %s",
 		onOffFa(s.AutoPublish),
 		onOffFa(s.AutoCleanTitle),
 		onOffFa(s.AutoFeatured),
 		kindLabelFa(s.DefaultKind),
 		truncateRunes(footerPreview, 60),
 		strings.Join(adminStrs, " ، "),
+		subPreview,
 	)
 }
 
@@ -336,8 +362,12 @@ func (b *Bot) settingsCardKeyboard() map[string]any {
 				{"text": "🏷 ویرایش امضای توضیحات", "callback_data": "cfg:edit_footer"},
 			},
 			{
-				{"text": "➕ افزودن ادمین جدید", "callback_data": "cfg:add_admin"},
-				{"text": "➖ حذف ادمین", "callback_data": "cfg:rem_admin"},
+				{"text": "➕ افزودن ادمین اصلی", "callback_data": "cfg:add_admin"},
+				{"text": "➖ حذف ادمین اصلی", "callback_data": "cfg:rem_admin"},
+			},
+			{
+				{"text": "📤 افزودن شبه‌ادمین", "callback_data": "cfg:add_subadmin"},
+				{"text": "🗑 حذف شبه‌ادمین", "callback_data": "cfg:rem_subadmin"},
 			},
 			{
 				{"text": "🔄 بازگشت به پیش‌فرض", "callback_data": "cfg:reset"},
@@ -402,11 +432,25 @@ func (b *Bot) handleSettingsCallback(ctx context.Context, cq *CallbackQuery, act
 		b.answerCallback(ctx, cq.ID, "آیدی عددی ادمین را بفرستید")
 		_ = b.sendMessage(ctx, chatID, "🗑 آیدی عددی ادمینی که می‌خواهید از لیست ادمین‌های اضافه حذف شود را ارسال کنید:")
 		return
+	case "add_subadmin":
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_add_subadmin"})
+		b.answerCallback(ctx, cq.ID, "آیدی عددی شبه‌ادمین را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "📤 آیدی عددی تلگرام شبه‌ادمین (آپلودر) را ارسال کنید (دسترسی آپلود دارد ولی تایید نهایی فقط با شماست):")
+		return
+	case "rem_subadmin":
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "cfg_rem_subadmin"})
+		b.answerCallback(ctx, cq.ID, "آیدی عددی شبه‌ادمین را بفرستید")
+		_ = b.sendMessage(ctx, chatID, "🗑 آیدی عددی شبه‌ادمینی که می‌خواهید حذف شود را ارسال کنید:")
+		return
 	case "reset":
 		b.updateSettings(func(s *BotSettings) {
 			curAdmins := append([]int64(nil), s.ExtraAdminIDs...)
+			curSubs := append([]int64(nil), s.SubAdminIDs...)
+			curBinds := s.GroupBindings
 			*s = defaultBotSettings()
 			s.ExtraAdminIDs = curAdmins
+			s.SubAdminIDs = curSubs
+			s.GroupBindings = curBinds
 		})
 		b.answerCallback(ctx, cq.ID, "تنظیمات به پیش‌فرض برگشت ✅")
 	}

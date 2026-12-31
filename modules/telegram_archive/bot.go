@@ -157,7 +157,7 @@ type groupAdminEntry struct {
 type threadCtxKey struct{}
 
 func withThreadID(ctx context.Context, msg *Message) context.Context {
-	if msg != nil && msg.IsTopicMessage && msg.MessageThreadID > 0 {
+	if msg != nil && msg.MessageThreadID > 1 {
 		return context.WithValue(ctx, threadCtxKey{}, msg.MessageThreadID)
 	}
 	return ctx
@@ -256,9 +256,9 @@ func normalizeBotCommand(text string) string {
 	return strings.ToLower(first)
 }
 
-// isAuthorizedInChat returns true if userID is a global bot admin OR an administrator/creator of the Telegram group.
+// isAuthorizedInChat returns true if userID is a main bot admin, a Sub-Admin (شبه ادمین), OR an administrator/creator of the Telegram group.
 func (b *Bot) isAuthorizedInChat(ctx context.Context, chatID int64, chatType string, userID int64) bool {
-	if b.isAdmin(userID) {
+	if b.isAdmin(userID) || b.isSubAdmin(userID) {
 		return true
 	}
 	if !isGroupChat(chatType) {
@@ -506,12 +506,23 @@ func (b *Bot) sendMessage(ctx context.Context, chatID int64, text string) error 
 		"chat_id": chatID,
 		"text":    text,
 	}
+	tid := 0
 	if chatID < 0 {
-		if tid := threadIDFromCtx(ctx); tid > 0 {
+		tid = threadIDFromCtx(ctx)
+		if tid > 0 {
 			payload["message_thread_id"] = tid
 		}
 	}
-	return b.callAPI(ctx, "sendMessage", payload, nil)
+	err := b.callAPI(ctx, "sendMessage", payload, nil)
+	if err != nil && tid > 0 {
+		log.Printf("telegram sendMessage in thread %d failed (%v), retrying without thread_id", tid, err)
+		delete(payload, "message_thread_id")
+		err = b.callAPI(ctx, "sendMessage", payload, nil)
+	}
+	if err != nil {
+		log.Printf("telegram sendMessage to %d failed: %v", chatID, err)
+	}
+	return err
 }
 
 func (b *Bot) sendMessageWithMarkup(ctx context.Context, chatID int64, text string, markup any) error {
@@ -520,12 +531,23 @@ func (b *Bot) sendMessageWithMarkup(ctx context.Context, chatID int64, text stri
 		"text":         text,
 		"reply_markup": markup,
 	}
+	tid := 0
 	if chatID < 0 {
-		if tid := threadIDFromCtx(ctx); tid > 0 {
+		tid = threadIDFromCtx(ctx)
+		if tid > 0 {
 			payload["message_thread_id"] = tid
 		}
 	}
-	return b.callAPI(ctx, "sendMessage", payload, nil)
+	err := b.callAPI(ctx, "sendMessage", payload, nil)
+	if err != nil && tid > 0 {
+		log.Printf("telegram sendMessageWithMarkup in thread %d failed (%v), retrying without thread_id", tid, err)
+		delete(payload, "message_thread_id")
+		err = b.callAPI(ctx, "sendMessage", payload, nil)
+	}
+	if err != nil {
+		log.Printf("telegram sendMessageWithMarkup to %d failed: %v", chatID, err)
+	}
+	return err
 }
 
 func (b *Bot) editMessageText(ctx context.Context, chatID int64, msgID int, text string, markup any) error {
@@ -1500,6 +1522,41 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				b.clearEditState(chatID, userID)
 				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ ادمین %d از لیست اضافه حذف شد.\n\n", remID)+b.settingsCardText(), b.settingsCardKeyboard())
 				return
+			case "cfg_add_subadmin":
+				newID, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+				if err != nil || newID <= 0 {
+					_ = b.sendMessage(ctx, chatID, "لطفاً یک آیدی عددی معتبر ارسال کنید.")
+					return
+				}
+				b.updateSettings(func(s *BotSettings) {
+					for _, ex := range s.SubAdminIDs {
+						if ex == newID {
+							return
+						}
+					}
+					s.SubAdminIDs = append(s.SubAdminIDs, newID)
+				})
+				b.clearEditState(chatID, userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ شبه‌ادمین %d اضافه شد! (فقط دسترسی آپلود دارد؛ تایید نهایی با شماست)\n\n", newID)+b.settingsCardText(), b.settingsCardKeyboard())
+				return
+			case "cfg_rem_subadmin":
+				remID, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+				if err != nil || remID <= 0 {
+					_ = b.sendMessage(ctx, chatID, "لطفاً یک آیدی عددی معتبر ارسال کنید.")
+					return
+				}
+				b.updateSettings(func(s *BotSettings) {
+					kept := make([]int64, 0, len(s.SubAdminIDs))
+					for _, ex := range s.SubAdminIDs {
+						if ex != remID {
+							kept = append(kept, ex)
+						}
+					}
+					s.SubAdminIDs = kept
+				})
+				b.clearEditState(chatID, userID)
+				_ = b.sendMessageWithMarkup(ctx, chatID, fmt.Sprintf("✅ شبه‌ادمین %d حذف شد.\n\n", remID)+b.settingsCardText(), b.settingsCardKeyboard())
+				return
 			}
 		}
 
@@ -1896,8 +1953,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	if paired {
 		prefix = "🔗 پوستر و توضیحات پیام اول به‌صورت خودکار به این فایل متصل شد!\n\n"
 	}
-	if isGroup {
-		// In groups (فیلم / سریال / انیمه), always send final approval card to Owners' DM!
+	if isGroup || !isOwner {
+		// In groups (فیلم / سریال / انیمه) OR when uploaded by a Sub-Admin (شبه ادمین),
+		// always send the final approval card to Main Admins' DM!
 		b.notifyAdminsForConfirmFromGroup(ctx, submission, msg.Chat.Title, groupCat)
 		_ = b.sendMessage(
 			ctx,
