@@ -598,10 +598,48 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Group series episodes by series_key so each series shows as one clean card (pointing to Episode 1),
-	// while keeping all movies individually.
-	type catalogEntry struct {
-		Submission
-		EpisodeCount int `json:"episode_count,omitempty"`
+	// while keeping all movies individually. Return ONLY clean public fields (never leak internal IDs/tokens).
+	type publicCatalogItem struct {
+		ID            uint      `json:"id"`
+		Kind          string    `json:"kind"`
+		SeriesKey     string    `json:"series_key,omitempty"`
+		SeasonNumber  int       `json:"season_number,omitempty"`
+		EpisodeNumber int       `json:"episode_number,omitempty"`
+		Quality       string    `json:"quality,omitempty"`
+		AgeRating     string    `json:"age_rating,omitempty"`
+		Title         string    `json:"title"`
+		Caption       string    `json:"caption,omitempty"`
+		SourceURL     string    `json:"source_url"`
+		PosterURL     string    `json:"poster_url,omitempty"`
+		IsFeatured    bool      `json:"is_featured"`
+		EpisodeCount  int       `json:"episode_count,omitempty"`
+		CreatedAt     time.Time `json:"created_at"`
+	}
+	toPublic := func(s Submission, epCount int) publicCatalogItem {
+		q := normalizeQuality(s.Quality)
+		if q == "" {
+			q = "HD"
+		}
+		age := strings.TrimSpace(s.AgeRating)
+		if age == "" {
+			age = "16+"
+		}
+		return publicCatalogItem{
+			ID:            s.ID,
+			Kind:          s.Kind,
+			SeriesKey:     s.SeriesKey,
+			SeasonNumber:  s.SeasonNumber,
+			EpisodeNumber: s.EpisodeNumber,
+			Quality:       q,
+			AgeRating:     age,
+			Title:         stripForeignLinks(s.Title),
+			Caption:       truncateRunes(stripForeignLinks(s.Caption), 320),
+			SourceURL:     s.SourceURL,
+			PosterURL:     s.PosterURL,
+			IsFeatured:    s.IsFeatured,
+			EpisodeCount:  epCount,
+			CreatedAt:     s.CreatedAt,
+		}
 	}
 
 	seriesGroups := make(map[string][]Submission)
@@ -617,7 +655,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 
 	seenSeries := make(map[string]bool)
 	seenMovies := make(map[string]bool)
-	out := make([]catalogEntry, 0, len(items))
+	out := make([]publicCatalogItem, 0, len(items))
 	for _, it := range items {
 		it.Title = stripForeignLinks(it.Title)
 		it.Caption = stripForeignLinks(it.Caption)
@@ -650,7 +688,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			rep.IsFeatured = anyFeatured
 			rep.Title = stripForeignLinks(it.SeriesKey)
 			rep.Caption = stripForeignLinks(rep.Caption)
-			out = append(out, catalogEntry{Submission: rep, EpisodeCount: len(uniqueEps)})
+			out = append(out, toPublic(rep, len(uniqueEps)))
 			continue
 		}
 		normMovie := strings.ToLower(strings.TrimSpace(it.Title))
@@ -660,7 +698,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			}
 			seenMovies[normMovie] = true
 		}
-		out = append(out, catalogEntry{Submission: it})
+		out = append(out, toPublic(it, 0))
 	}
 
 	httpx.JSON(w, 200, map[string]any{"items": out, "total": len(out)})
@@ -691,8 +729,16 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 		SourceURL string `json:"source_url"`
 	}
 	type episodeEntry struct {
-		Submission
-		Qualities []qualityOption `json:"qualities,omitempty"`
+		ID            uint            `json:"id"`
+		Kind          string          `json:"kind"`
+		SeriesKey     string          `json:"series_key,omitempty"`
+		SeasonNumber  int             `json:"season_number"`
+		EpisodeNumber int             `json:"episode_number"`
+		Quality       string          `json:"quality"`
+		Title         string          `json:"title"`
+		SourceURL     string          `json:"source_url"`
+		PosterURL     string          `json:"poster_url,omitempty"`
+		Qualities     []qualityOption `json:"qualities,omitempty"`
 	}
 
 	var allQualities []qualityOption
@@ -724,12 +770,24 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 				epKey := fmt.Sprintf("%d:%d", rawEps[i].SeasonNumber, rawEps[i].EpisodeNumber)
 				entry, exists := groupMap[epKey]
 				if !exists {
-					entry = &episodeEntry{Submission: rawEps[i]}
+					entry = &episodeEntry{
+						ID:            rawEps[i].ID,
+						Kind:          rawEps[i].Kind,
+						SeriesKey:     rawEps[i].SeriesKey,
+						SeasonNumber:  rawEps[i].SeasonNumber,
+						EpisodeNumber: rawEps[i].EpisodeNumber,
+						Quality:       qLabel,
+						Title:         stripForeignLinks(rawEps[i].Title),
+						SourceURL:     rawEps[i].SourceURL,
+						PosterURL:     rawEps[i].PosterURL,
+					}
 					groupMap[epKey] = entry
 					groupOrder = append(groupOrder, epKey)
 				} else if qualityRank(qLabel) > qualityRank(entry.Quality) {
 					// Prefer highest quality as default stream for this episode
-					entry.Submission = rawEps[i]
+					entry.ID = rawEps[i].ID
+					entry.Quality = qLabel
+					entry.SourceURL = rawEps[i].SourceURL
 				}
 				entry.Qualities = append(entry.Qualities, qualityOption{
 					ID:        rawEps[i].ID,
