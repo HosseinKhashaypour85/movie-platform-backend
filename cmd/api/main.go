@@ -32,6 +32,7 @@ import (
 	"movie-platform/modules/users"
 	"movie-platform/modules/watch_history"
 	"movie-platform/modules/watchparty"
+	"movie-platform/modules/ytdl"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -137,6 +138,7 @@ func main() {
 	directHandler := direct.NewHandler(db)
 	feedHandler := feed.NewHandler(db)
 	gamesHandler := games.NewHandler()
+	ytdlHandler := ytdl.NewHandlerFromEnv()
 	liveTvHandler, err := livetv.NewHandlerFromEnv()
 	if err != nil {
 		logger.Error("live tv proxy configuration failed", "error", err)
@@ -189,6 +191,7 @@ func main() {
 		// Long-lived streaming, large uploads, WebSockets, and Xray proxy routes without 1MB/15s limit.
 		library.RegisterUploadRoutes(r, libraryHandler, cfg.JWTSecret, cfg.JWTIssuer)
 		games.RegisterProxyRoutes(r, gamesHandler)
+		ytdl.RegisterPublicRoutes(r, ytdlHandler)
 		livetv.RegisterPublicRoutes(r, liveTvHandler)
 		telegramarchive.RegisterPublicRoutes(r, telegramArchiveHandler)
 		watchparty.RegisterLiveRoutes(r, wpLiveHub)
