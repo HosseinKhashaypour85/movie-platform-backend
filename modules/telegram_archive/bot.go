@@ -1518,7 +1518,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 				h := NewHandler(b.db, b.cfg)
 				rep, _ := h.extractChannelVideosWithOpts(bgCtx, &targetCh, syncOptions{
 					FromMsgID: startMsgID,
-					Limit:     80,
+					Limit:     200,
 				})
 				summary := rep.Message
 				if summary == "" {

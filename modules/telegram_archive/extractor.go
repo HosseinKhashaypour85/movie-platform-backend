@@ -435,7 +435,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 		fromChat = "@" + uname
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	scanCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 
 	var maxExisting, minExisting int
@@ -483,10 +483,10 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 
 	maxVideos := opts.Limit
 	if maxVideos <= 0 {
-		maxVideos = 40
+		maxVideos = 200
 	}
-	if maxVideos > 100 {
-		maxVideos = 100
+	if maxVideos > 200 {
+		maxVideos = 200
 	}
 
 	status := "pending"
@@ -522,7 +522,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 		ranges = append(ranges, idRange{from: startID, to: 1})
 	}
 
-	const maxScanMessages = 80
+	const maxScanMessages = 350
 	scanned := 0
 	stopReason := fwdOK
 
@@ -548,7 +548,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 			} else {
 				res := h.probeChannelMessageViaBot(scanCtx, fromChat, msgID, &preferredAdmin, chatVerified)
 				if res.Status == fwdNotFound {
-					time.Sleep(50 * time.Millisecond)
+					time.Sleep(25 * time.Millisecond)
 					continue
 				}
 				if res.Status != fwdOK {
@@ -556,7 +556,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 					break
 				}
 				msg = res.Message
-				time.Sleep(110 * time.Millisecond)
+				time.Sleep(55 * time.Millisecond)
 			}
 			if msg == nil {
 				continue
@@ -764,7 +764,7 @@ func (h *Handler) extractChannelVideosWithOpts(ctx context.Context, ch *Telegram
 	nextURL := fmt.Sprintf("https://t.me/s/%s", url.PathEscape(uname))
 	seenBefore := map[string]bool{}
 
-	for page := 0; page < 3 && nextURL != ""; page++ {
+	for page := 0; page < 10 && nextURL != ""; page++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
 		if err != nil {
 			return report, err
@@ -852,14 +852,14 @@ func (h *Handler) extractChannelVideosWithOpts(ctx context.Context, ch *Telegram
 					continue
 				}
 
-				if botForwards < 40 {
+				if botForwards < 200 {
 					if fid, ftype, fname, bcap, ok := h.resolveLargeVideoViaBot(ctx, "@"+uname, msgID); ok {
 						botFileID = fid
 						botFileType = ftype
 						botFileName = fname
 						botCaption = bcap
 						botForwards++
-						time.Sleep(120 * time.Millisecond)
+						time.Sleep(60 * time.Millisecond)
 					} else {
 						report.SkippedTooLarge++
 						continue
