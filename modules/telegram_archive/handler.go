@@ -616,9 +616,11 @@ func resolvePosterFromNote(note string) string {
 
 func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Request) {
 	var items []Submission
+	// Fetch all approved movie/series rows before grouping series & deduplicating qualities,
+	// so newly extracted channel items never push older archives out of the catalog.
 	if err := h.db.Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
 		Order("is_featured DESC, created_at DESC").
-		Limit(200).
+		Limit(5000).
 		Find(&items).Error; err != nil {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return

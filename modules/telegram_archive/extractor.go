@@ -571,6 +571,9 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 			if rawCap == "" {
 				rawCap = strings.TrimSpace(msg.Text)
 			}
+			if isTeaserOrTrailer(fname, rawCap, "") {
+				continue
+			}
 			caption := stripForeignLinks(rawCap)
 
 			title := ""
@@ -598,7 +601,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 			if strings.Contains(lowerCap, "سریال") || strings.Contains(lowerCap, "قسمت") || strings.Contains(lowerCap, "season") || strings.Contains(lowerCap, "episode") {
 				kind = "series"
 			}
-			quality := detectQuality(fname + " " + title + " " + caption)
+			quality := normalizeQuality(detectQuality(fname + " " + title + " " + caption))
 
 			adminNote := ""
 			if uname != "" {
@@ -625,6 +628,11 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 				sub.EpisodeNumber = epNum
 			}
 
+			if h.isDuplicateSubmission(sub.Kind, sub.Title, sub.SeriesKey, sub.SeasonNumber, sub.EpisodeNumber, sub.Quality, sub.TelegramFileID) {
+				report.AlreadyExists++
+				continue
+			}
+
 			if err := h.db.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "telegram_chat_id"}, {Name: "telegram_msg_id"}},
 				DoUpdates: clause.AssignmentColumns([]string{"telegram_file_id", "title", "caption", "quality", "updated_at"}),
@@ -645,7 +653,11 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 	}
 
 	if report.Extracted > 0 {
-		report.Message = fmt.Sprintf("استخراج از طریق ربات ادمین انجام شد: %d ویدیو (تا پیام #%d) با لینک استریم ثبت شد. برای استخراج پست‌های قدیمی‌تر می‌توانید دوباره دکمه استخراج را بزنید.", report.Extracted, startID)
+		if report.AlreadyExists > 0 {
+			report.Message = fmt.Sprintf("استخراج از طریق ربات ادمین انجام شد: %d ویدیوی جدید ثبت شد و %d مورد تکراری رد شد (تا پیام #%d). برای استخراج پست‌های قدیمی‌تر می‌توانید دوباره دکمه استخراج را بزنید.", report.Extracted, report.AlreadyExists, startID)
+		} else {
+			report.Message = fmt.Sprintf("استخراج از طریق ربات ادمین انجام شد: %d ویدیو (تا پیام #%d) با لینک استریم ثبت شد. برای استخراج پست‌های قدیمی‌تر می‌توانید دوباره دکمه استخراج را بزنید.", report.Extracted, startID)
+		}
 	} else if stopReason == fwdProtected {
 		report.Message = "این کانال محدودیت فوروارد (Protect Content) دارد و تلگرام اجازه فوروارد پیام‌های آن را نمی‌دهد."
 	} else if stopReason == fwdRateLimited {
@@ -880,12 +892,16 @@ func (h *Handler) extractChannelVideosWithOpts(ctx context.Context, ch *Telegram
 				}
 			}
 
+			if isTeaserOrTrailer(botFileName, title, caption) {
+				continue
+			}
+
 			kind := "movie"
 			lowerCap := strings.ToLower(title + " " + caption + " " + botFileName)
 			if strings.Contains(lowerCap, "سریال") || strings.Contains(lowerCap, "قسمت") || strings.Contains(lowerCap, "season") || strings.Contains(lowerCap, "episode") {
 				kind = "series"
 			}
-			quality := detectQuality(botFileName + " " + title + " " + caption)
+			quality := normalizeQuality(detectQuality(botFileName + " " + title + " " + caption))
 
 			sub := Submission{
 				TelegramChatID: ch.ChatID,
@@ -900,6 +916,17 @@ func (h *Handler) extractChannelVideosWithOpts(ctx context.Context, ch *Telegram
 				FileType:       truncateRunes(botFileType, 48),
 				Status:         status,
 				AdminNote:      fmt.Sprintf("https://t.me/%s/%d", postUser, msgID),
+			}
+			if kind == "series" {
+				sKey, sNum, epNum := parseSeriesMeta(sub.Title, sub.Caption)
+				sub.SeriesKey = truncateRunes(sKey, 190)
+				sub.SeasonNumber = sNum
+				sub.EpisodeNumber = epNum
+			}
+
+			if h.isDuplicateSubmission(sub.Kind, sub.Title, sub.SeriesKey, sub.SeasonNumber, sub.EpisodeNumber, sub.Quality, sub.TelegramFileID) {
+				report.AlreadyExists++
+				continue
 			}
 
 			if err := h.db.Clauses(clause.OnConflict{
@@ -943,6 +970,49 @@ func (h *Handler) extractChannelVideosWithOpts(ctx context.Context, ch *Telegram
 	}
 
 	return report, nil
+}
+
+// isDuplicateSubmission checks whether an identical file or same movie/episode+quality
+// already exists anywhere in the archive so channel extraction never inserts duplicates.
+func (h *Handler) isDuplicateSubmission(kind, title, seriesKey string, seasonNum, epNum int, quality, fileID string) bool {
+	if fid := strings.TrimSpace(fileID); fid != "" {
+		var count int64
+		if err := h.db.Model(&Submission{}).
+			Where("telegram_file_id = ?", fid).
+			Count(&count).Error; err == nil && count > 0 {
+			return true
+		}
+	}
+
+	normQ := normalizeQuality(quality)
+
+	if kind == "series" && strings.TrimSpace(seriesKey) != "" {
+		normKey := strings.ToLower(strings.TrimSpace(seriesKey))
+		var count int64
+		q := h.db.Model(&Submission{}).
+			Where("kind = ? AND LOWER(TRIM(series_key)) = ? AND season_number = ? AND episode_number = ?", "series", normKey, seasonNum, epNum)
+		if normQ != "" {
+			q = q.Where("quality = ?", normQ)
+		}
+		if err := q.Count(&count).Error; err == nil && count > 0 {
+			return true
+		}
+		return false
+	}
+
+	normTitle := strings.ToLower(strings.TrimSpace(title))
+	if normTitle != "" && !strings.HasPrefix(normTitle, "فیلم #") {
+		var count int64
+		q := h.db.Model(&Submission{}).
+			Where("kind = ? AND LOWER(TRIM(title)) = ?", kind, normTitle)
+		if normQ != "" {
+			q = q.Where("quality = ?", normQ)
+		}
+		if err := q.Count(&count).Error; err == nil && count > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveFreshTelegramVideoURL refreshes an expired Telegram CDN video URL from the post embed page.
