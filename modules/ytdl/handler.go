@@ -485,6 +485,9 @@ func (h *Handler) resolveWithYTDLP(ctx context.Context, targetURL string, isYouT
 		"--socket-timeout", "15",
 		"--retries", "3",
 	}
+	if isYouTube {
+		args = append(args, "--extractor-args", "youtube:player_client=android_vr,web")
+	}
 	if h.proxyURL != "" {
 		args = append(args, "--proxy", h.proxyURL)
 	}
