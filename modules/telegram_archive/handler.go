@@ -644,7 +644,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 		EpisodeCount  int       `json:"episode_count,omitempty"`
 		CreatedAt     time.Time `json:"created_at"`
 	}
-	toPublic := func(s Submission, epCount int) publicCatalogItem {
+	toPublic := func(s Submission, epCount int, includeCaption bool) publicCatalogItem {
 		q := normalizeQuality(s.Quality)
 		if q == "" {
 			q = "HD"
@@ -652,6 +652,10 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 		age := strings.TrimSpace(s.AgeRating)
 		if age == "" {
 			age = "16+"
+		}
+		capText := ""
+		if includeCaption {
+			capText = truncateRunes(stripForeignLinks(s.Caption), 180)
 		}
 		return publicCatalogItem{
 			ID:            s.ID,
@@ -662,7 +666,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			Quality:       q,
 			AgeRating:     age,
 			Title:         stripForeignLinks(s.Title),
-			Caption:       truncateRunes(stripForeignLinks(s.Caption), 320),
+			Caption:       capText,
 			SourceURL:     s.SourceURL,
 			PosterURL:     s.PosterURL,
 			IsFeatured:    s.IsFeatured,
@@ -717,7 +721,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			rep.IsFeatured = anyFeatured
 			rep.Title = stripForeignLinks(it.SeriesKey)
 			rep.Caption = stripForeignLinks(rep.Caption)
-			out = append(out, toPublic(rep, len(uniqueEps)))
+			out = append(out, toPublic(rep, len(uniqueEps), rep.IsFeatured || len(out) < 12))
 			continue
 		}
 		normMovie := strings.ToLower(strings.TrimSpace(it.Title))
@@ -727,7 +731,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			}
 			seenMovies[normMovie] = true
 		}
-		out = append(out, toPublic(it, 0))
+		out = append(out, toPublic(it, 0, it.IsFeatured || len(out) < 12))
 	}
 
 	httpx.JSON(w, 200, map[string]any{"items": out, "total": len(out)})
