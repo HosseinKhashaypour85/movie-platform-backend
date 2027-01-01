@@ -177,6 +177,11 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type syncChannelRequest struct {
+	FromMsgID int `json:"from_msg_id"`
+	Limit     int `json:"limit"`
+}
+
 func (h *Handler) SyncChannel(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUintID(w, chi.URLParam(r, "id"))
 	if !ok {
@@ -191,7 +196,27 @@ func (h *Handler) SyncChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "internal_error", "internal server error")
 		return
 	}
-	rep, err := h.extractChannelVideos(r.Context(), &ch)
+
+	var opts syncOptions
+	if r.Body != nil {
+		var in syncChannelRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err == nil {
+			opts.FromMsgID = in.FromMsgID
+			opts.Limit = in.Limit
+		}
+	}
+	if opts.FromMsgID <= 0 {
+		if v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("from_msg_id"))); err == nil && v > 0 {
+			opts.FromMsgID = v
+		}
+	}
+	if opts.Limit <= 0 {
+		if v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit"))); err == nil && v > 0 {
+			opts.Limit = v
+		}
+	}
+
+	rep, err := h.extractChannelVideosWithOpts(r.Context(), &ch, opts)
 	if err != nil {
 		httpx.Error(w, 502, "sync_failed", "خطا در دریافت ویدیوها از کانال تلگرام")
 		return
@@ -200,11 +225,13 @@ func (h *Handler) SyncChannel(w http.ResponseWriter, r *http.Request) {
 		_ = h.db.Model(&ch).Update("title", rep.PageTitle).Error
 	}
 	httpx.JSON(w, 200, map[string]any{
-		"extracted_count":  rep.Extracted,
-		"skipped_large":    rep.SkippedTooLarge,
-		"preview_disabled": rep.PreviewDisabled,
-		"message":          rep.Message,
-		"channel_id":       ch.ID,
+		"extracted_count":   rep.Extracted,
+		"skipped_large":     rep.SkippedTooLarge,
+		"preview_disabled":  rep.PreviewDisabled,
+		"bot_fallback_used": rep.BotFallbackUsed,
+		"latest_msg_id":     rep.LatestMsgID,
+		"message":           rep.Message,
+		"channel_id":        ch.ID,
 	})
 }
 
