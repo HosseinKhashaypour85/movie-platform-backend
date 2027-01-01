@@ -661,6 +661,9 @@ func confirmCardKeyboard(subID uint, kind string) map[string]any {
 			{"text": "❌ لغو و حذف", "callback_data": fmt.Sprintf("del:%d", subID)},
 		},
 		{
+			{"text": "✅ تأیید همگانی (همه در انتظارها)", "callback_data": "pub_all"},
+		},
+		{
 			{"text": "✏️ ویرایش عنوان", "callback_data": fmt.Sprintf("edt_title:%d", subID)},
 			{"text": "🖼 تغییر پوستر", "callback_data": fmt.Sprintf("edt_poster:%d", subID)},
 		},
@@ -1008,6 +1011,39 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 	}
 	if !b.isAuthorizedInChat(ctx, chatID, chatType, userID) {
 		b.answerCallback(ctx, cq.ID, "⛔ فقط ادمین‌ها دسترسی دارند")
+		return
+	}
+
+	if cq.Data == "pub_all" {
+		if !b.isAdmin(userID) {
+			b.answerCallback(ctx, cq.ID, "⛔ تأیید همگانی فقط توسط مدیر اصلی انجام می‌شود")
+			return
+		}
+		var pending []Submission
+		if err := b.db.Where("status = ?", "pending").Order("id ASC").Find(&pending).Error; err != nil {
+			b.answerCallback(ctx, cq.ID, "خطا در خواندن لیست در انتظار")
+			return
+		}
+		if len(pending) == 0 {
+			b.answerCallback(ctx, cq.ID, "هیچ محتوای در انتظار تاییدی وجود ندارد")
+			return
+		}
+		published := 0
+		for i := range pending {
+			if err := b.publishSubmission(ctx, &pending[i]); err == nil {
+				published++
+			}
+		}
+		b.answerCallback(ctx, cq.ID, fmt.Sprintf("✅ %d مورد منتشر شد!", published))
+		doneMsg := fmt.Sprintf(
+			"✅ تأیید همگانی انجام شد!\n\nتعداد %d محتوای در انتظار تایید، همگی با موفقیت روی سایت و اپلیکیشن منتشر شدند.",
+			published,
+		)
+		if cq.Message != nil && cq.Message.MessageID > 0 {
+			_ = b.editMessageText(ctx, chatID, cq.Message.MessageID, doneMsg, nil)
+		} else {
+			_ = b.sendMessage(ctx, chatID, doneMsg)
+		}
 		return
 	}
 
@@ -1859,6 +1895,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			Kind:      k,
 			CreatedAt: time.Now(),
 		})
+		if isGroup || !b.isAdmin(userID) {
+			return
+		}
 		posterNote := "🖼 پوستر و توضیحات"
 		if posterURL == "" {
 			posterNote = "📝 عنوان و توضیحات"
@@ -1997,15 +2036,6 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			)
 		} else {
 			b.notifyAdminsForConfirmFromGroup(ctx, submission, msg.Chat.Title, groupCat)
-			_ = b.sendMessageWithMarkup(
-				ctx,
-				chatID,
-				fmt.Sprintf(
-					"📥 قسمت %d از فصل %d «%s» ثبت شد و برای تایید نهایی به مدیر اصلی ارسال گردید!\n🎞 کیفیت: %s  |  🔞 رده سنی: %s  |  🆔 #%d",
-					eNum, sNum, activeMode.SeriesKey, quality, ageRating, submission.ID,
-				),
-				seriesBatchEpisodeKeyboard(eNum, ageRating),
-			)
 		}
 		return
 	}
@@ -2075,16 +2105,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	}
 	if isGroup || !isOwner {
 		// In groups (فیلم / سریال / انیمه) OR when uploaded by a Sub-Admin (شبه ادمین),
-		// always send the final approval card to Main Admins' DM!
+		// silently forward the final approval card to Main Admins' DM without replying in chat.
 		b.notifyAdminsForConfirmFromGroup(ctx, submission, msg.Chat.Title, groupCat)
-		_ = b.sendMessage(
-			ctx,
-			chatID,
-			fmt.Sprintf(
-				"%s📥 محتوای #%d («%s») در دسته‌بندی %s دریافت شد و برای تایید نهایی به پی‌وی مدیر اصلی ارسال گردید.",
-				prefix, submission.ID, submission.Title, groupCategoryLabelFa(groupCat),
-			),
-		)
 		return
 	}
 	_ = b.sendMessageWithMarkup(ctx, chatID, prefix+confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))

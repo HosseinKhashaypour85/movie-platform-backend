@@ -370,6 +370,9 @@ func (b *Bot) settingsCardKeyboard() map[string]any {
 				{"text": "🗑 حذف شبه‌ادمین", "callback_data": "cfg:rem_subadmin"},
 			},
 			{
+				{"text": "✅ تأیید همگانی (همه در انتظارها)", "callback_data": "pub_all"},
+			},
+			{
 				{"text": "🔄 بازگشت به پیش‌فرض", "callback_data": "cfg:reset"},
 			},
 		},
