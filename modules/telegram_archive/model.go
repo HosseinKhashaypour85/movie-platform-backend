@@ -32,6 +32,10 @@ type Submission struct {
 	EpisodeNumber  int            `gorm:"default:1" json:"episode_number"`
 	Quality        string         `gorm:"size:20;default:''" json:"quality,omitempty"`
 	AgeRating      string         `gorm:"size:16;default:'16+'" json:"age_rating,omitempty"`
+	IMDBRating     float64        `gorm:"column:imdb_rating;type:decimal(3,1);default:0" json:"imdb_rating,omitempty"`
+	ReleaseYear    int            `gorm:"column:release_year;default:0" json:"release_year,omitempty"`
+	Genres         string         `gorm:"column:genres;size:255;default:''" json:"genres,omitempty"`
+	SubtitleURL    string         `gorm:"column:subtitle_url;size:1000;default:''" json:"subtitle_url,omitempty"`
 	Title          string         `gorm:"size:255" json:"title"`
 	Caption        string         `gorm:"type:text" json:"caption"`
 	SourceURL      string         `gorm:"size:1000" json:"source_url"`
@@ -44,4 +48,18 @@ type Submission struct {
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+type CloudWatchProgress struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	UserID       uint      `gorm:"uniqueIndex:idx_cloud_progress_user_sub;not null" json:"user_id"`
+	SubmissionID uint      `gorm:"uniqueIndex:idx_cloud_progress_user_sub;not null" json:"submission_id"`
+	PositionSec  int       `gorm:"not null;default:0" json:"position_sec"`
+	DurationSec  int       `gorm:"not null;default:0" json:"duration_sec"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (CloudWatchProgress) TableName() string {
+	return "cloud_watch_progress"
 }

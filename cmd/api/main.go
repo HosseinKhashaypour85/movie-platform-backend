@@ -230,6 +230,7 @@ func main() {
 				watchparty.RegisterRoutes(p, wpHandler)
 				watchparty.RegisterWebSocketRoute(p, wpHub)
 				direct.RegisterProtectedRoutes(p, directHandler)
+				telegramarchive.RegisterProtectedRoutes(p, telegramArchiveHandler)
 			})
 		})
 	})

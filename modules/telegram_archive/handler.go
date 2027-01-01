@@ -618,7 +618,7 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 	var items []Submission
 	// Fetch ALL approved movie/series rows (no hard Limit) before grouping series & deduplicating qualities,
 	// so newly extracted channel items or large series never push older archives out of the catalog.
-	if err := h.db.Select("id", "kind", "series_key", "season_number", "episode_number", "quality", "age_rating", "title", "caption", "telegram_file_id", "source_url", "admin_note", "is_featured", "created_at").
+	if err := h.db.Select("id", "kind", "series_key", "season_number", "episode_number", "quality", "age_rating", "imdb_rating", "release_year", "genres", "subtitle_url", "title", "caption", "telegram_file_id", "source_url", "admin_note", "is_featured", "created_at").
 		Where("status = ? AND kind IN ? AND (telegram_file_id <> '' OR source_url <> '')", "approved", []string{"movie", "series"}).
 		Order("is_featured DESC, created_at DESC").
 		Find(&items).Error; err != nil {
@@ -636,6 +636,10 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 		EpisodeNumber int       `json:"episode_number,omitempty"`
 		Quality       string    `json:"quality,omitempty"`
 		AgeRating     string    `json:"age_rating,omitempty"`
+		IMDBRating    float64   `json:"imdb_rating,omitempty"`
+		ReleaseYear   int       `json:"release_year,omitempty"`
+		Genres        string    `json:"genres,omitempty"`
+		SubtitleURL   string    `json:"subtitle_url,omitempty"`
 		Title         string    `json:"title"`
 		Caption       string    `json:"caption,omitempty"`
 		SourceURL     string    `json:"source_url"`
@@ -665,6 +669,10 @@ func (h *Handler) ListPublishedCloudCatalog(w http.ResponseWriter, r *http.Reque
 			EpisodeNumber: s.EpisodeNumber,
 			Quality:       q,
 			AgeRating:     age,
+			IMDBRating:    s.IMDBRating,
+			ReleaseYear:   s.ReleaseYear,
+			Genres:        s.Genres,
+			SubtitleURL:   s.SubtitleURL,
 			Title:         stripForeignLinks(s.Title),
 			Caption:       capText,
 			SourceURL:     s.SourceURL,
@@ -889,6 +897,10 @@ func (h *Handler) GetPublishedCloudItem(w http.ResponseWriter, r *http.Request) 
 		"episode_number":  item.EpisodeNumber,
 		"quality":         curQuality,
 		"age_rating":      ageRating,
+		"imdb_rating":     item.IMDBRating,
+		"release_year":    item.ReleaseYear,
+		"genres":          item.Genres,
+		"subtitle_url":    item.SubtitleURL,
 		"qualities":       allQualities,
 		"title":           item.Title,
 		"caption":         item.Caption,
@@ -1086,6 +1098,13 @@ func RegisterPublicRoutes(r chi.Router, h *Handler) {
 	r.Get("/cloud/catalog", h.ListPublishedCloudCatalog)
 	r.Get("/cloud/catalog/{id}", h.GetPublishedCloudItem)
 	r.Get("/cloud/stream/{id}", h.StreamTelegramFile)
+	r.Get("/cloud/subtitle/{id}", h.ServeSubmissionSubtitle)
+}
+
+func RegisterProtectedRoutes(r chi.Router, h *Handler) {
+	r.Get("/cloud/progress", h.ListCloudWatchProgress)
+	r.Put("/cloud/progress/{id}", h.UpsertCloudWatchProgress)
+	r.Delete("/cloud/progress/{id}", h.DeleteCloudWatchProgress)
 }
 
 func RegisterAdminRoutes(r chi.Router, h *Handler) {
@@ -1102,6 +1121,8 @@ func RegisterAdminRoutes(r chi.Router, h *Handler) {
 		admin.Get("/admin/telegram-archive/submissions/{id}", h.GetSubmission)
 		admin.Patch("/admin/telegram-archive/submissions/{id}", h.UpdateSubmission)
 		admin.Delete("/admin/telegram-archive/submissions/{id}", h.DeleteSubmission)
+		admin.Post("/admin/telegram-archive/submissions/{id}/subtitle", h.UploadSubmissionSubtitle)
+		admin.Post("/admin/telegram-archive/enrich", h.EnrichArchiveMetadata)
 	})
 }
 

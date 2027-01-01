@@ -72,7 +72,8 @@ func Timeout(d time.Duration) func(http.Handler) http.Handler {
 				strings.HasPrefix(r.URL.Path, "/api/v1/live-tv/") ||
 				strings.HasPrefix(r.URL.Path, "/api/v1/telegram/stream/") ||
 				strings.HasPrefix(r.URL.Path, "/api/v1/cloud/stream/") ||
-				strings.HasPrefix(r.URL.Path, "/api/v1/admin/telegram-archive/channels") {
+				strings.HasPrefix(r.URL.Path, "/api/v1/admin/telegram-archive/channels") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/admin/telegram-archive/enrich") {
 				next.ServeHTTP(w, r)
 				return
 			}
