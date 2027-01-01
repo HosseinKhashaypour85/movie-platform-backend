@@ -419,7 +419,39 @@ type Message struct {
 	Animation *Video      `json:"animation"`
 	Photo     []PhotoSize `json:"photo"`
 
-	ForwardOrigin json.RawMessage `json:"forward_origin"`
+	ForwardOrigin        json.RawMessage `json:"forward_origin"`
+	ForwardFromMessageID int             `json:"forward_from_message_id"`
+	ForwardFromChat      *struct {
+		ID       int64  `json:"id"`
+		Title    string `json:"title"`
+		Username string `json:"username"`
+		Type     string `json:"type"`
+	} `json:"forward_from_chat"`
+}
+
+func extractForwardedChannel(msg *Message) (chatID int64, title, username string, fwdMsgID int, ok bool) {
+	if msg == nil {
+		return 0, "", "", 0, false
+	}
+	if len(msg.ForwardOrigin) > 0 {
+		var origin struct {
+			Type      string `json:"type"`
+			MessageID int    `json:"message_id"`
+			Chat      struct {
+				ID       int64  `json:"id"`
+				Title    string `json:"title"`
+				Username string `json:"username"`
+				Type     string `json:"type"`
+			} `json:"chat"`
+		}
+		if err := json.Unmarshal(msg.ForwardOrigin, &origin); err == nil && origin.Chat.ID != 0 {
+			return origin.Chat.ID, strings.TrimSpace(origin.Chat.Title), strings.TrimSpace(origin.Chat.Username), origin.MessageID, true
+		}
+	}
+	if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
+		return msg.ForwardFromChat.ID, strings.TrimSpace(msg.ForwardFromChat.Title), strings.TrimSpace(msg.ForwardFromChat.Username), msg.ForwardFromMessageID, true
+	}
+	return 0, "", "", 0, false
 }
 
 type Video struct {
@@ -1394,6 +1426,24 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
+	if cmd == "/register" || cmd == "/addchannel" {
+		if !b.isAdmin(userID) {
+			if !isGroup {
+				_ = b.sendMessage(ctx, chatID, "⛔ ثبت کانال فقط در اختیار مدیر اصلی است.")
+			}
+			return
+		}
+		b.setEditState(chatID, userID, editState{SubID: 0, Field: "register_channel"})
+		_ = b.sendMessage(
+			ctx,
+			chatID,
+			"📡 ثبت خودکار کانال خصوصی یا عمومی\n\n"+
+				"کافی است همین الان **یک پست (ویدیو، عکس یا پیام)** از کانال مورد نظر را به اینجا فوروارد کنید.\n"+
+				"ربات به‌صورت خودکار آیدی عددی کانال (`-100...`) را می‌خواند، کانال را در پنل ادمین ثبت می‌کند و استخراج ویدیوها را شروع می‌کند:",
+		)
+		return
+	}
+
 	if cmd == "/settings" || cmd == "/customize" || cmd == "/config" {
 		if !b.isAdmin(userID) {
 			if !isGroup {
@@ -1406,8 +1456,78 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	// Handle active edit state (bot settings, custom group bind, batch series/anime name, or submission title / desc / poster / episode)
+	// Handle active edit state (bot settings, register channel, custom group bind, batch series/anime name, or submission title / desc / poster / episode)
 	if st, editing := b.getEditState(chatID, userID); editing {
+		if st.Field == "register_channel" {
+			chID, chTitle, chUser, fwdMsgID, ok := extractForwardedChannel(msg)
+			if !ok || chID == 0 {
+				_ = b.sendMessage(ctx, chatID, "❌ این پیام از یک کانال فوروارد نشده است.\nلطفاً یک پست را مستقیماً از داخل کانال خصوصی یا عمومی فوروارد کنید (یا /cancel بزنید).")
+				return
+			}
+			if chTitle == "" {
+				if chUser != "" {
+					chTitle = "@" + chUser
+				} else {
+					chTitle = fmt.Sprintf("کانال %d", chID)
+				}
+			}
+			b.clearEditState(chatID, userID)
+
+			var ch TelegramChannel
+			err := b.db.Where("chat_id = ?", chID).First(&ch).Error
+			if err != nil {
+				ch = TelegramChannel{
+					ChatID:      chID,
+					Username:    chUser,
+					Title:       truncateRunes(chTitle, 180),
+					AutoPublish: true,
+					IsActive:    true,
+				}
+				if createErr := b.db.Create(&ch).Error; createErr != nil {
+					_ = b.sendMessage(ctx, chatID, "❌ خطا در ذخیره کانال در دیتابیس.")
+					return
+				}
+			} else {
+				_ = b.db.Model(&ch).Updates(map[string]any{
+					"title":     truncateRunes(chTitle, 180),
+					"username":  chUser,
+					"is_active": true,
+				}).Error
+				ch.Title = truncateRunes(chTitle, 180)
+				ch.Username = chUser
+				ch.IsActive = true
+			}
+
+			kindTag := "خصوصی"
+			if chUser != "" {
+				kindTag = "@" + chUser
+			}
+			_ = b.sendMessage(
+				ctx,
+				chatID,
+				fmt.Sprintf(
+					"✅ کانال «%s» (%s) با آیدی `%d` در پنل ادمین ثبت شد!\n\n⏳ در حال اسکن و استخراج ویدیوهای کانال از طریق ربات (از پیام #%d به قبل)...",
+					ch.Title, kindTag, ch.ChatID, fwdMsgID,
+				),
+			)
+
+			replyCtx := withThreadID(context.Background(), msg)
+			go func(targetCh TelegramChannel, startMsgID int, replyChatID int64) {
+				bgCtx, cancel := context.WithTimeout(replyCtx, 3*time.Minute)
+				defer cancel()
+				h := NewHandler(b.db, b.cfg)
+				rep, _ := h.extractChannelVideosWithOpts(bgCtx, &targetCh, syncOptions{
+					FromMsgID: startMsgID,
+					Limit:     80,
+				})
+				summary := rep.Message
+				if summary == "" {
+					summary = fmt.Sprintf("استخراج کانال «%s» انجام شد: %d ویدیو ثبت شد.", targetCh.Title, rep.Extracted)
+				}
+				_ = b.sendMessage(bgCtx, replyChatID, fmt.Sprintf("📡 نتیجه استخراج کانال «%s»:\n%s", targetCh.Title, summary))
+			}(ch, fwdMsgID, chatID)
+			return
+		}
 		if st.Field == "grp_custom_bind" {
 			customName := strings.TrimSpace(stripForeignLinks(text))
 			if customName == "" {
