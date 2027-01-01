@@ -435,7 +435,7 @@ func (h *Handler) extractChannelViaBot(ctx context.Context, ch *TelegramChannel,
 		fromChat = "@" + uname
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, 55*time.Second)
+	scanCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
 	var maxExisting, minExisting int

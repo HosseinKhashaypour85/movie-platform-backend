@@ -70,7 +70,9 @@ func Timeout(d time.Duration) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 				strings.HasPrefix(r.URL.Path, "/api/v1/live-tv/") ||
-				strings.HasPrefix(r.URL.Path, "/api/v1/telegram/stream/") {
+				strings.HasPrefix(r.URL.Path, "/api/v1/telegram/stream/") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/cloud/stream/") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/admin/telegram-archive/channels") {
 				next.ServeHTTP(w, r)
 				return
 			}
