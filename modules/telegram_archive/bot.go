@@ -642,15 +642,23 @@ func confirmCardText(sub Submission) string {
 		}
 		seriesLine = fmt.Sprintf("📺 سریال: %s (فصل %d، قسمت %d)\n", sk, sNum, eNum)
 	}
+	statusLabel := "⏳ در انتظار تأیید (pending)"
+	switch strings.ToLower(strings.TrimSpace(sub.Status)) {
+	case "approved":
+		statusLabel = "✅ منتشر شده (approved)"
+	case "rejected":
+		statusLabel = "❌ رد شده (rejected)"
+	}
 	return fmt.Sprintf(
 		"📥 محتوای جدید دریافت شد!\nآیا از انتشار این محتوا روی سایت و اپلیکیشن اطمینان دارید؟\n\n"+
 			"🆔 شناسه: #%d\n"+
+			"📊 وضعیت: %s\n"+
 			"📌 عنوان: %s\n"+
 			"📂 نوع محتوا: %s\n"+
 			"%s"+
 			"🖼 پوستر: %s\n"+
 			"📝 توضیحات: %s",
-		sub.ID, sub.Title, kindLabelFa(sub.Kind), seriesLine, posterStatus, desc,
+		sub.ID, statusLabel, sub.Title, kindLabelFa(sub.Kind), seriesLine, posterStatus, desc,
 	)
 }
 
@@ -1419,6 +1427,15 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		groupCat = b.resolveGroupCategory(chatID, threadIDFromCtx(ctx), msg.Chat.Title)
 	}
 
+	if cmd == "/pending" {
+		if !b.isAdmin(userID) {
+			_ = b.sendMessage(ctx, chatID, "⛔ مشاهده و تأیید لیست در انتظار فقط برای مدیر اصلی است.")
+			return
+		}
+		b.sendPendingList(ctx, chatID)
+		return
+	}
+
 	if cmd == "/start" || cmd == "/help" {
 		b.clearEditState(chatID, userID)
 		s := b.getSettings()
@@ -2110,6 +2127,43 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 	_ = b.sendMessageWithMarkup(ctx, chatID, prefix+confirmCardText(submission), confirmCardKeyboard(submission.ID, submission.Kind))
+}
+
+func (b *Bot) pendingCount() int64 {
+	var cnt int64
+	_ = b.db.Model(&Submission{}).Where("status = ?", "pending").Count(&cnt).Error
+	return cnt
+}
+
+func (b *Bot) sendPendingList(ctx context.Context, chatID int64) {
+	total := b.pendingCount()
+	if total == 0 {
+		_ = b.sendMessage(ctx, chatID, "✅ هیچ محتوای در انتظار تأییدی (pending) وجود ندارد.")
+		return
+	}
+	var items []Submission
+	_ = b.db.Where("status = ?", "pending").Order("id DESC").Limit(25).Find(&items).Error
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("⏳ لیست محتواهای در انتظار تأیید (pending): %d مورد\n\n", total))
+	for _, it := range items {
+		sb.WriteString(fmt.Sprintf("• #%d | %s | %s [pending]\n", it.ID, kindLabelFa(it.Kind), truncateRunes(it.Title, 55)))
+	}
+	if total > int64(len(items)) {
+		sb.WriteString(fmt.Sprintf("\n... و %d مورد دیگر.", total-int64(len(items))))
+	}
+
+	kb := map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": fmt.Sprintf("✅ تأیید همگانی (%d مورد)", total), "callback_data": "pub_all"},
+			},
+			{
+				{"text": "🔄 بروزرسانی لیست pending", "callback_data": "cfg:list_pending"},
+			},
+		},
+	}
+	_ = b.sendMessageWithMarkup(ctx, chatID, sb.String(), kb)
 }
 
 func extractFile(msg *Message) (string, string, string) {

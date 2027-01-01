@@ -322,8 +322,10 @@ func (b *Bot) settingsCardText() string {
 	if footerPreview == "" {
 		footerPreview = "ندارد"
 	}
+	pCount := b.pendingCount()
 	return fmt.Sprintf(
 		"⚙️ تنظیمات و شخصی‌سازی ربات گیت\n\n"+
+			"⏳ در انتظار تأیید (pending): %d مورد\n"+
 			"⚡ انتشار خودکار بدون تأیید: %s\n"+
 			"🧹 پاکسازی خودکار عنوان (فقط اسم فیلم): %s\n"+
 			"⭐ افزودن خودکار به کاروسل ویژه: %s\n"+
@@ -331,6 +333,7 @@ func (b *Bot) settingsCardText() string {
 			"🏷 امضای خودکار توضیحات: %s\n"+
 			"👥 ادمین‌های اصلی (تایید نهایی): %s\n"+
 			"📤 شبه‌ادمین‌ها (فقط آپلود بدون تایید نهایی): %s",
+		pCount,
 		onOffFa(s.AutoPublish),
 		onOffFa(s.AutoCleanTitle),
 		onOffFa(s.AutoFeatured),
@@ -343,6 +346,7 @@ func (b *Bot) settingsCardText() string {
 
 func (b *Bot) settingsCardKeyboard() map[string]any {
 	s := b.getSettings()
+	pCount := b.pendingCount()
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
 			{
@@ -370,7 +374,8 @@ func (b *Bot) settingsCardKeyboard() map[string]any {
 				{"text": "🗑 حذف شبه‌ادمین", "callback_data": "cfg:rem_subadmin"},
 			},
 			{
-				{"text": "✅ تأیید همگانی (همه در انتظارها)", "callback_data": "pub_all"},
+				{"text": fmt.Sprintf("⏳ لیست pending (%d)", pCount), "callback_data": "cfg:list_pending"},
+				{"text": fmt.Sprintf("✅ تأیید همگانی (%d)", pCount), "callback_data": "pub_all"},
 			},
 			{
 				{"text": "🔄 بازگشت به پیش‌فرض", "callback_data": "cfg:reset"},
@@ -392,6 +397,10 @@ func (b *Bot) handleSettingsCallback(ctx context.Context, cq *CallbackQuery, act
 	case "open":
 		b.answerCallback(ctx, cq.ID, "⚙️ تنظیمات ربات")
 		_ = b.sendMessageWithMarkup(ctx, chatID, b.settingsCardText(), b.settingsCardKeyboard())
+		return
+	case "list_pending":
+		b.answerCallback(ctx, cq.ID, "⏳ در حال دریافت لیست pending...")
+		b.sendPendingList(ctx, chatID)
 		return
 	case "toggle_autopub":
 		b.updateSettings(func(s *BotSettings) { s.AutoPublish = !s.AutoPublish })
